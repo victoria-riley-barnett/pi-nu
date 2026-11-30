@@ -49,6 +49,24 @@ describe("nushell agent calls", () => {
     await rm(sessionDir, { recursive: true, force: true });
   });
 
+  function registeredTool() {
+    if (!bashTool) {
+      throw new Error("bash tool was not registered");
+    }
+
+    return bashTool;
+  }
+
+  function lastSpawnCall() {
+    const call = vi.mocked(spawn).mock.calls.at(-1);
+
+    if (!call) {
+      throw new Error("spawn was not called");
+    }
+
+    return call;
+  }
+
   function run(command: string, cwd: string) {
     const child = new FakeChildProcess();
     vi.mocked(spawn).mockImplementation(() => {
@@ -59,16 +77,22 @@ describe("nushell agent calls", () => {
       return child as ReturnType<typeof spawn>;
     });
 
-    return bashTool!.execute("cwd-check", { command }, undefined, undefined, {
-      cwd,
-      sessionManager: { getSessionDir: () => sessionDir },
-    } as unknown as ExtensionToolContext);
+    return registeredTool().execute(
+      "cwd-check",
+      { command },
+      undefined,
+      undefined,
+      {
+        cwd,
+        sessionManager: { getSessionDir: () => sessionDir },
+      } as unknown as ExtensionToolContext,
+    );
   }
 
   it("runs the command as written, with the shipped config", async () => {
     await run("ls", "/tmp");
 
-    const [, args] = vi.mocked(spawn).mock.calls.at(-1)!;
+    const [, args] = lastSpawnCall();
     const command = "ls";
 
     expect(args.at(-1)).toBe(command);
@@ -79,7 +103,7 @@ describe("nushell agent calls", () => {
   it("hands the PWD state path to the display hook", async () => {
     await run("print 1", "/tmp");
 
-    const [, , options] = vi.mocked(spawn).mock.calls.at(-1)!;
+    const [, , options] = lastSpawnCall();
 
     expect(
       (options as { env: Record<string, string> }).env.PI_NU_CWD_STATE,
@@ -93,7 +117,7 @@ describe("nushell agent calls", () => {
       await writeFile(join(sessionDir, "nu-cwd"), saved);
       await run("print 1", "/tmp");
 
-      const [, , options] = vi.mocked(spawn).mock.calls.at(-1)!;
+      const [, , options] = lastSpawnCall();
 
       expect((options as { cwd: string }).cwd).toBe(saved);
     } finally {

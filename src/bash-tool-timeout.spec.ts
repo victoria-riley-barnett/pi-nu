@@ -64,14 +64,19 @@ describe("bash tool timeout", () => {
   it.each(timeoutCases)(
     "aborts the nushell process once the %i ms timeout elapses",
     async (timeoutMs) => {
-      expect(bashTool).toBeDefined();
+      const tool = bashTool;
+
+      if (!tool) {
+        throw new Error("bash tool was not registered");
+      }
+
       const context = {
         cwd: process.cwd(),
         sessionManager: { getSessionDir: () => "/tmp/pi-timeout-spec" },
       } as unknown as ExtensionToolContext;
       vi.useFakeTimers();
 
-      const execution = bashTool!.execute(
+      const execution = tool.execute(
         "timeout-check",
         { command: "nx build --skip-nx-cache", timeout: timeoutMs / 1000 },
         undefined,

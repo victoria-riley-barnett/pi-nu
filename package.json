@@ -1,8 +1,8 @@
 {
-  "name": "pi-bash-tooljack-nu",
-  "version": "1.3.0",
+  "name": "pi-nu",
+  "version": "2.0.0",
   "private": true,
-  "description": "Pi extension that routes the bash tool through Nushell, with one value rendered per call",
+  "description": "Pi extension that runs the shell tool in Nushell",
   "type": "module",
   "license": "MIT",
   "forkedFrom": "@code-fixer-23/pi-bash-tooljack-nu@1.2.7",

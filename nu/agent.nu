@@ -6,12 +6,9 @@ $env.config.table.mode = "none"
 $env.config.footer_mode = "never"
 $env.config.show_banner = false
 
-$env.config.hooks.display_output = {||
-    # `nu -c` starts a new shell, so record where `cd` left us for the next call.
-    if ($env.PI_NU_CWD_STATE? | default null) != null {
-        try { $env.PWD | path expand | save --force $env.PI_NU_CWD_STATE } catch { null }
-    }
-
+# Renders one value as text or NUON. The display hook uses it for the last value
+# of a single-statement call, and the tool calls it once per statement.
+def __show [] {
     let x = $in
     let t = ($x | describe)
 
@@ -24,4 +21,13 @@ $env.config.hooks.display_output = {||
     } else {
         try { $x | to nuon } catch { $x | table | to text }
     }
+}
+
+$env.config.hooks.display_output = {||
+    # `nu -c` starts a new shell, so record where `cd` left us for the next call.
+    if ($env.PI_NU_CWD_STATE? | default null) != null {
+        try { $env.PWD | path expand | save --force $env.PI_NU_CWD_STATE } catch { null }
+    }
+
+    $in | __show
 }

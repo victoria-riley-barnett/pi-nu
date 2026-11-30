@@ -32,9 +32,10 @@ import {
   HistoryPicker,
   parseHistoryCommands,
 } from "./history";
+import { wrapStatements } from "./statements";
 
 const NUSHELL_COMMAND = "nu";
-const EXTENSION_NAME = "pi-bash-tooljack-nu";
+const EXTENSION_NAME = "pi-nu";
 const CANCEL_HINT = "Press Escape to cancel.";
 const CWD_STATE_FILE = "nu-cwd";
 const ENV_VARIABLE_NAMES = Object.keys(process.env).sort();
@@ -205,7 +206,7 @@ function killNushellProcessTree(pid?: number) {
 const AGENT_CONFIG = fileURLToPath(new URL("../nu/agent.nu", import.meta.url));
 
 function getNuArgs(command: string) {
-  return ["--config", AGENT_CONFIG, "-c", command];
+  return ["--config", AGENT_CONFIG, "-c", wrapStatements(command) ?? command];
 }
 
 function formatToolOutput(stdout: string, stderr: string, exitCode: number) {
@@ -465,7 +466,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       "Instead of `tail` use last <int> for files use `open | lines` before it",
     ],
     parameters: Type.Object({
-      command: Type.String({ description: "Bash command to execute" }),
+      command: Type.String({ description: "Nushell command to execute" }),
       timeout: Type.Optional(
         Type.Number({
           description:
