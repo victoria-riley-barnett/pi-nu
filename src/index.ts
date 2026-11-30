@@ -32,6 +32,7 @@ import {
   HistoryPicker,
   parseHistoryCommands,
 } from "./history";
+import { NuRepl } from "./repl";
 import { wrapStatements } from "./statements";
 
 const NUSHELL_COMMAND = "nu";
@@ -204,9 +205,12 @@ function killNushellProcessTree(pid?: number) {
  * as text or NUON. It also saves PWD, since `nu -c` starts a new shell.
  */
 const AGENT_CONFIG = fileURLToPath(new URL("../nu/agent.nu", import.meta.url));
+/** The REPL draws tables for a person, so it reads its own config. */
+const REPL_CONFIG = fileURLToPath(new URL("../nu/repl.nu", import.meta.url));
+const REPL_CWD_STATE_FILE = "nu-repl-cwd";
 
-function getNuArgs(command: string) {
-  return ["--config", AGENT_CONFIG, "-c", wrapStatements(command) ?? command];
+function getNuArgs(command: string, config = AGENT_CONFIG, render = "__show") {
+  return ["--config", config, "-c", wrapStatements(command, render) ?? command];
 }
 
 function formatToolOutput(stdout: string, stderr: string, exitCode: number) {
@@ -313,21 +317,26 @@ async function executeNushellCommand(
   signal?: AbortSignal,
   onUpdate?: (update: BashToolUpdate) => void,
   cwdStatePath?: string,
+  nuOptions: { config?: string; render?: string } = {},
 ) {
   return new Promise<{
     output: string;
     exitCode: number;
     cancelled: boolean;
   }>((resolve, reject) => {
-    const child = spawn(NUSHELL_COMMAND, getNuArgs(command), {
-      cwd,
-      detached: process.platform !== "win32",
-      env: cwdStatePath
-        ? { ...process.env, PI_NU_CWD_STATE: cwdStatePath }
-        : process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    const child = spawn(
+      NUSHELL_COMMAND,
+      getNuArgs(command, nuOptions.config, nuOptions.render),
+      {
+        cwd,
+        detached: process.platform !== "win32",
+        env: cwdStatePath
+          ? { ...process.env, PI_NU_CWD_STATE: cwdStatePath }
+          : process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      },
+    );
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -434,29 +443,42 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   });
 
   pi.registerShortcut("ctrl+alt+n", {
-    description: "Open a Nushell REPL in a Rex pane",
+    description: "Open a Nushell REPL",
     handler: async (ctx) => {
-      const args = [
-        "split",
-        ...(process.env.REX_BLOCK ? ["-b", process.env.REX_BLOCK] : []),
-        "--split=below",
-        "--label",
-        "nu-repl",
-        "-c",
-        ctx.cwd,
-        "--",
-        NUSHELL_COMMAND,
-      ];
+      const cwdStatePath = join(
+        ctx.sessionManager.getSessionDir(),
+        REPL_CWD_STATE_FILE,
+      );
 
-      try {
-        await pi.exec("rex", args, { cwd: ctx.cwd });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Failed to open a Nushell REPL pane";
-        ctx.ui.notify(message, "error");
-      }
+      await ctx.ui.custom<null>(
+        (tui, _theme, _keybindings, done) =>
+          new NuRepl({
+            cwd: readSavedCwd(cwdStatePath, ctx.cwd),
+            tui,
+            close: () => done(null),
+            run: async (command) => {
+              const cwd = readSavedCwd(cwdStatePath, ctx.cwd);
+              const result = await executeNushellCommand(
+                command,
+                cwd,
+                undefined,
+                undefined,
+                cwdStatePath,
+                { config: REPL_CONFIG, render: "__repl_show" },
+              );
+
+              return { output: result.output, exitCode: result.exitCode };
+            },
+          }),
+        {
+          overlay: true,
+          overlayOptions: {
+            anchor: "center",
+            width: "90%",
+            maxHeight: "80%",
+          },
+        },
+      );
     },
   });
 

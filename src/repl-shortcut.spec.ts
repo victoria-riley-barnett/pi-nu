@@ -1,19 +1,39 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import type { KeybindingsManager, TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 
 import nuBashExtension from "./index";
+import type { NuRepl } from "./repl";
 
 interface Shortcut {
   description: string;
-  handler: (ctx: { cwd: string; ui: { notify: () => void } }) => Promise<void>;
+  handler: (ctx: ExtensionContext) => Promise<void>;
 }
 
+type Factory = (
+  tui: TUI,
+  theme: unknown,
+  keybindings: KeybindingsManager,
+  done: (result: null) => void,
+) => NuRepl;
+
 function setup() {
-  const exec = vi.fn().mockResolvedValue({ stdout: "", stderr: "", code: 0 });
   const shortcuts = new Map<string, Shortcut>();
+  let factory: Factory | undefined;
+  let overlayOptions: unknown;
+  const custom = vi.fn(
+    (given: Factory, options: { overlayOptions?: unknown }) => {
+      factory = given;
+      overlayOptions = options.overlayOptions;
+      return Promise.resolve(null);
+    },
+  );
   const api = {
     events: { emit: vi.fn() },
-    exec,
+    exec: vi.fn(),
     on: vi.fn(),
     registerShortcut: (key: string, shortcut: Shortcut) => {
       shortcuts.set(key, shortcut);
@@ -23,79 +43,68 @@ function setup() {
 
   nuBashExtension(api);
 
-  return { exec, shortcuts };
+  const context = {
+    cwd: "/tmp/spec-cwd",
+    sessionManager: { getSessionDir: () => "/tmp/spec-session" },
+    ui: { custom, notify: vi.fn() },
+  } as unknown as ExtensionContext;
+
+  return {
+    context,
+    custom,
+    getFactory: () => factory,
+    getOverlayOptions: () => overlayOptions,
+    shortcuts,
+  };
 }
 
-function withoutRexBlock<T>(run: () => T) {
-  const saved = process.env.REX_BLOCK;
-  delete process.env.REX_BLOCK;
-
-  try {
-    return run();
-  } finally {
-    if (saved !== undefined) {
-      process.env.REX_BLOCK = saved;
-    }
-  }
-}
+const tui = { requestRender: vi.fn() } as unknown as TUI;
 
 describe("nushell REPL shortcut", () => {
-  it("splits a pane that runs nu in the session directory", async () => {
-    await withoutRexBlock(async () => {
-      const { exec, shortcuts } = setup();
-      const shortcut = shortcuts.get("ctrl+alt+n");
+  it("registers a REPL on ctrl+alt+n", () => {
+    const { shortcuts } = setup();
 
-      expect(shortcut?.description).toBe("Open a Nushell REPL in a Rex pane");
-
-      await shortcut?.handler({
-        cwd: "/tmp/spec-cwd",
-        ui: { notify: vi.fn() },
-      });
-
-      expect(exec).toHaveBeenCalledWith(
-        "rex",
-        [
-          "split",
-          "--split=below",
-          "--label",
-          "nu-repl",
-          "-c",
-          "/tmp/spec-cwd",
-          "--",
-          "nu",
-        ],
-        { cwd: "/tmp/spec-cwd" },
-      );
-    });
+    expect(shortcuts.get("ctrl+alt+n")?.description).toBe(
+      "Open a Nushell REPL",
+    );
   });
 
-  it("anchors the pane beside the current Rex block", async () => {
-    process.env.REX_BLOCK = "block:spec";
-    const { exec, shortcuts } = setup();
+  it("opens an overlay that draws the session directory", async () => {
+    const { context, custom, getFactory, getOverlayOptions, shortcuts } =
+      setup();
 
-    await shortcuts.get("ctrl+alt+n")?.handler({
-      cwd: "/tmp/spec-cwd",
-      ui: { notify: vi.fn() },
+    await shortcuts.get("ctrl+alt+n")?.handler(context);
+
+    expect(custom).toHaveBeenCalledTimes(1);
+    expect(getOverlayOptions()).toMatchObject({
+      anchor: "center",
+      width: "90%",
     });
 
-    const [, args] = exec.mock.calls.at(-1) ?? [];
+    const repl = getFactory()?.(
+      tui,
+      {} as never,
+      {} as KeybindingsManager,
+      vi.fn(),
+    );
 
-    expect(args).toContain("-b");
-    expect(args?.[args.indexOf("-b") + 1]).toBe("block:spec");
+    expect(repl?.render(60)[0]).toContain("/tmp/spec-cwd");
   });
 
-  it("reports a failure to start rex", async () => {
-    await withoutRexBlock(async () => {
-      const { exec, shortcuts } = setup();
-      const notify = vi.fn();
+  it("closes the overlay on escape", async () => {
+    const { context, getFactory, shortcuts } = setup();
+    const done = vi.fn();
 
-      exec.mockRejectedValueOnce(new Error("rex not found"));
+    await shortcuts.get("ctrl+alt+n")?.handler(context);
 
-      await shortcuts
-        .get("ctrl+alt+n")
-        ?.handler({ cwd: "/tmp", ui: { notify } });
+    const repl = getFactory()?.(
+      tui,
+      {} as never,
+      {} as KeybindingsManager,
+      done,
+    );
+    repl?.handleInput("\x1b");
 
-      expect(notify).toHaveBeenCalledWith("rex not found", "error");
-    });
+    expect(done).toHaveBeenCalledWith(null);
   });
 });
