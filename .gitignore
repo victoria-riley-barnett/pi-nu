@@ -1,0 +1,4 @@
+node_modules/
+test-output/
+*.tsbuildinfo
+nu-tool-output_*.txt

@@ -1,0 +1,114 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import type {
+  ExtensionAPI,
+  ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import nuBashExtension from "./index";
+
+vi.mock("node:child_process", () => ({ spawn: vi.fn() }));
+
+type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
+
+class FakeChildProcess extends EventEmitter {
+  readonly stdout = new EventEmitter();
+  readonly stderr = new EventEmitter();
+  readonly pid = 4242;
+}
+
+describe("nushell agent calls", () => {
+  let bashTool: RegisteredTool | undefined;
+  let sessionDir: string;
+
+  beforeEach(async () => {
+    // Never signal real processes when an abort path runs
+    vi.spyOn(process, "kill").mockReturnValue(true);
+    const registeredTools = new Map<string, RegisteredTool>();
+    const api = {
+      events: { emit: vi.fn() },
+      registerTool: (tool: RegisteredTool) => {
+        registeredTools.set(tool.name, tool);
+      },
+      registerShortcut: vi.fn(),
+      on: vi.fn(),
+    } as unknown as ExtensionAPI;
+    nuBashExtension(api);
+    bashTool = registeredTools.get("bash");
+    sessionDir = await mkdtemp(join(tmpdir(), "nu-cwd-spec-"));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(sessionDir, { recursive: true, force: true });
+  });
+
+  function run(command: string, cwd: string) {
+    const child = new FakeChildProcess();
+    vi.mocked(spawn).mockImplementation(() => {
+      queueMicrotask(() => {
+        child.stdout.emit("data", Buffer.from("out\n"));
+        child.emit("close", 0);
+      });
+      return child as ReturnType<typeof spawn>;
+    });
+
+    return bashTool!.execute("cwd-check", { command }, undefined, undefined, {
+      cwd,
+      sessionManager: { getSessionDir: () => sessionDir },
+    } as unknown as ExtensionToolContext);
+  }
+
+  it("runs the command as written, with the shipped config", async () => {
+    await run("ls", "/tmp");
+
+    const [, args] = vi.mocked(spawn).mock.calls.at(-1)!;
+    const command = "ls";
+
+    expect(args.at(-1)).toBe(command);
+    expect(args.slice(0, -2)).toEqual(["--config", args[1]]);
+    expect(args[1]).toMatch(/[/\\]nu[/\\]agent\.nu$/);
+  });
+
+  it("hands the PWD state path to the display hook", async () => {
+    await run("print 1", "/tmp");
+
+    const [, , options] = vi.mocked(spawn).mock.calls.at(-1)!;
+
+    expect(
+      (options as { env: Record<string, string> }).env.PI_NU_CWD_STATE,
+    ).toBe(join(sessionDir, "nu-cwd"));
+  });
+
+  it("runs the next command in the directory the last call saved", async () => {
+    const saved = await mkdtemp(join(tmpdir(), "nu-cwd-saved-"));
+
+    try {
+      await writeFile(join(sessionDir, "nu-cwd"), saved);
+      await run("print 1", "/tmp");
+
+      const [, , options] = vi.mocked(spawn).mock.calls.at(-1)!;
+
+      expect((options as { cwd: string }).cwd).toBe(saved);
+    } finally {
+      await rm(saved, { recursive: true, force: true });
+    }
+  });
+
+  it("ships a config that renders one value and saves PWD", async () => {
+    const config = await readFile(
+      fileURLToPath(new URL("../nu/agent.nu", import.meta.url)),
+      "utf-8",
+    );
+
+    expect(config).toContain("$env.config.hooks.display_output");
+    expect(config).toContain("PI_NU_CWD_STATE");
+    expect(config).toContain('$env.config.table.mode = "none"');
+  });
+});
