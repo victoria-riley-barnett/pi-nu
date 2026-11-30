@@ -433,6 +433,33 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     },
   });
 
+  pi.registerShortcut("ctrl+alt+n", {
+    description: "Open a Nushell REPL in a Rex pane",
+    handler: async (ctx) => {
+      const args = [
+        "split",
+        ...(process.env.REX_BLOCK ? ["-b", process.env.REX_BLOCK] : []),
+        "--split=below",
+        "--label",
+        "nu-repl",
+        "-c",
+        ctx.cwd,
+        "--",
+        NUSHELL_COMMAND,
+      ];
+
+      try {
+        await pi.exec("rex", args, { cwd: ctx.cwd });
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Failed to open a Nushell REPL pane";
+        ctx.ui.notify(message, "error");
+      }
+    },
+  });
+
   pi.on("session_start", (_, _ctx) => {
     _ctx.ui.setEditorComponent(
       (tui, theme, keybindings) => new NuEditor(tui, theme, keybindings),
