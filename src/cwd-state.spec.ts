@@ -33,6 +33,7 @@ describe("nushell agent calls", () => {
     const registeredTools = new Map<string, RegisteredTool>();
     const api = {
       events: { emit: vi.fn() },
+      registerCommand: vi.fn(),
       registerTool: (tool: RegisteredTool) => {
         registeredTools.set(tool.name, tool);
       },

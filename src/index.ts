@@ -442,43 +442,52 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     },
   });
 
+  const openNushellRepl = async (ctx: ExtensionContext) => {
+    const cwdStatePath = join(
+      ctx.sessionManager.getSessionDir(),
+      REPL_CWD_STATE_FILE,
+    );
+
+    await ctx.ui.custom<null>(
+      (tui, _theme, _keybindings, done) =>
+        new NuRepl({
+          cwd: readSavedCwd(cwdStatePath, ctx.cwd),
+          tui,
+          close: () => done(null),
+          run: async (command) => {
+            const cwd = readSavedCwd(cwdStatePath, ctx.cwd);
+            const result = await executeNushellCommand(
+              command,
+              cwd,
+              undefined,
+              undefined,
+              cwdStatePath,
+              { config: REPL_CONFIG, render: "__repl_show" },
+            );
+
+            return { output: result.output, exitCode: result.exitCode };
+          },
+        }),
+      {
+        overlay: true,
+        overlayOptions: {
+          anchor: "center",
+          width: "90%",
+          maxHeight: "80%",
+        },
+      },
+    );
+  };
+
   pi.registerShortcut("ctrl+alt+n", {
     description: "Open a Nushell REPL",
-    handler: async (ctx) => {
-      const cwdStatePath = join(
-        ctx.sessionManager.getSessionDir(),
-        REPL_CWD_STATE_FILE,
-      );
+    handler: openNushellRepl,
+  });
 
-      await ctx.ui.custom<null>(
-        (tui, _theme, _keybindings, done) =>
-          new NuRepl({
-            cwd: readSavedCwd(cwdStatePath, ctx.cwd),
-            tui,
-            close: () => done(null),
-            run: async (command) => {
-              const cwd = readSavedCwd(cwdStatePath, ctx.cwd);
-              const result = await executeNushellCommand(
-                command,
-                cwd,
-                undefined,
-                undefined,
-                cwdStatePath,
-                { config: REPL_CONFIG, render: "__repl_show" },
-              );
-
-              return { output: result.output, exitCode: result.exitCode };
-            },
-          }),
-        {
-          overlay: true,
-          overlayOptions: {
-            anchor: "center",
-            width: "90%",
-            maxHeight: "80%",
-          },
-        },
-      );
+  pi.registerCommand("repl", {
+    description: "Open a Nushell REPL",
+    handler: async (_args, ctx) => {
+      await openNushellRepl(ctx);
     },
   });
 

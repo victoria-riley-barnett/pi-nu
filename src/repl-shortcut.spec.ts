@@ -13,6 +13,11 @@ interface Shortcut {
   handler: (ctx: ExtensionContext) => Promise<void>;
 }
 
+interface Command {
+  description: string;
+  handler: (args: string, ctx: ExtensionContext) => Promise<void>;
+}
+
 type Factory = (
   tui: TUI,
   theme: unknown,
@@ -21,6 +26,7 @@ type Factory = (
 ) => NuRepl;
 
 function setup() {
+  const commands = new Map<string, Command>();
   const shortcuts = new Map<string, Shortcut>();
   let factory: Factory | undefined;
   let overlayOptions: unknown;
@@ -35,6 +41,9 @@ function setup() {
     events: { emit: vi.fn() },
     exec: vi.fn(),
     on: vi.fn(),
+    registerCommand: (name: string, command: Command) => {
+      commands.set(name, command);
+    },
     registerShortcut: (key: string, shortcut: Shortcut) => {
       shortcuts.set(key, shortcut);
     },
@@ -50,6 +59,7 @@ function setup() {
   } as unknown as ExtensionContext;
 
   return {
+    commands,
     context,
     custom,
     getFactory: () => factory,
@@ -67,6 +77,50 @@ describe("nushell REPL shortcut", () => {
     expect(shortcuts.get("ctrl+alt+n")?.description).toBe(
       "Open a Nushell REPL",
     );
+  });
+
+  it("registers a repl command for terminals that drop the key", () => {
+    const { commands } = setup();
+
+    expect(commands.get("repl")?.description).toBe("Open a Nushell REPL");
+  });
+
+  it("opens the same overlay from the command", async () => {
+    const { commands, context, custom, getFactory } = setup();
+
+    await commands.get("repl")?.handler("", context);
+
+    expect(custom).toHaveBeenCalledTimes(1);
+    expect(
+      getFactory()?.(
+        tui,
+        {} as never,
+        {} as KeybindingsManager,
+        vi.fn(),
+      )?.render(60)[0],
+    ).toContain("/tmp/spec-cwd");
+  });
+
+  it("registers a repl command for terminals that drop the key", () => {
+    const { commands } = setup();
+
+    expect(commands.get("repl")?.description).toBe("Open a Nushell REPL");
+  });
+
+  it("opens the same overlay from the command", async () => {
+    const { commands, context, custom, getFactory } = setup();
+
+    await commands.get("repl")?.handler("", context);
+
+    expect(custom).toHaveBeenCalledTimes(1);
+    expect(
+      getFactory()?.(
+        tui,
+        {} as never,
+        {} as KeybindingsManager,
+        vi.fn(),
+      )?.render(60)[0],
+    ).toContain("/tmp/spec-cwd");
   });
 
   it("opens an overlay that draws the session directory", async () => {
