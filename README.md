@@ -2,13 +2,196 @@
 
 Pi's shell tool, backed by Nushell.
 
-README draft pending.
+One tool, four words. Every call names itself first, then answers. A call that
+cannot mean anything answers with a value, not a stack of errors.
 
 ## Install
 
 ```sh
 pi install /Users/v/projects/tech/pi-nu
 ```
+
+## What a call looks like
+
+```text
+nu:7  run  ls | where size > 1mb
+name      size   modified
+big.tar   2.1mb  2026-11-29
+```
+
+The line comes first, so the transcript keeps the markup beside the page. The
+id is the row in the journal and the name of the card, and `recall` takes it. A
+long line is cut in the answer; the journal keeps the whole of it.
+
+## The four words
+
+| `mode`     | what it does                                          | what it leaves           |
+| ---------- | ----------------------------------------------------- | ------------------------ |
+| `run`      | runs the line (the default)                           | the value, a journal row |
+| `check`    | says what the line means                              | nothing; no effect       |
+| `outline`  | reads a path as rows                                  | a journal row            |
+| `describe` | asks the scope about one name, or lists it when empty | a journal row            |
+
+`check` is the preview: statements, the term, what nu makes of the syntax, and
+the paths the line names. Read it before a call that writes.
+
+```text
+nu:8  check  rm notes.txt
+1 statement
+1  rm notes.txt
+no parse errors
+writes named: rm notes.txt (not run)
+```
+
+`outline` answers a path the way a folder wants to be read: one row per entry
+or per definition, with the size, the date and the line number that a person
+needs to recognize it.
+
+```text
+nu:9  outline  src
+24 entries
+    2  file     index.ts         24.2kb 2026-11-30
+    3  file     journal.ts       6.1kb 2026-11-30
+```
+
+`describe` answers from the scope the line would run in, not from a list the
+extension remembered. With no name, it lists the scope.
+
+```text
+nu:10  describe  open
+(name "open")
+(command open filesystem)
+  (say "Load a file into a cell, converting to table if possible.")
+```
+
+## A wrong call is a value
+
+```text
+nu:11  run  pnpm test && pnpm lint
+(problem bashism
+  (hint "Nushell joins commands with `;`, not `&&`.")
+  (line "pnpm test ; pnpm lint"))
+```
+
+The kinds are `bashism`, `parse`, `unbound`, `missing`, `usage`, `timeout`,
+`truncated` and `exit`. A name the scope does not hold answers with `(near …)`,
+the three names it was probably reaching for, and is not an error: it is a hole
+to fill.
+
+## Keep a line
+
+`keep` stores the line under a name instead of running it. The next call by that
+name shows what it expanded to, so the shorthand never hides.
+
+```text
+nu:12  keep  ls | length
+(jet count-files (line "ls | length"))
+
+nu:13  run  count-files
+jet  ls | length
+12
+```
+
+## Ask for an old answer
+
+Every answer is kept whole as a card, `cards/<id>.txt`. A long answer shows its
+tail and names its card, so the bytes cost nothing until a later call asks for
+them.
+
+```text
+nu:13  run  pnpm test
+…
+(problem truncated
+  (path "cards/13.txt")
+  (lines "40/900")
+  (bytes "8.0kb/120kb")
+)
+the whole answer: recall 13
+```
+
+`recall` is a command in the config, not a mode. Ask for the card and the whole
+of it comes back:
+
+```text
+nu:14  run  recall 13
+```
+
+A card that is not there answers with a value: `(problem missing (path
+"cards/99.txt"))`.
+
+## The REPL, typed
+
+No modifier is needed. End a message with `/repl` and the panel opens on that
+message, which stays the draft. Nothing is sent.
+
+```text
+why is index.ts so big? /repl
+```
+
+Inside the panel, a line that starts with `:` is a verb, not Nushell:
+
+| verb    | what it does                                                  |
+| ------- | ------------------------------------------------------------- |
+| `:send` | puts the blocks, the last command, and its answer under draft |
+| `:q`    | closes the panel                                              |
+
+A block goes first, as `### title` and its body. `^S` sends and `esc` closes
+where a keyboard has them. The footer names the verbs:
+`enter run · :send · :q`.
+
+## Rich blocks
+
+A block is one rich row above the transcript. The agent writes it with the
+`block` verb in the nu config. The panel reads the same file while it stays
+open, so the work appears as it lands.
+
+| kind    | body holds                                |
+| ------- | ----------------------------------------- |
+| `note`  | text, wrapped to the panel width          |
+| `table` | one nuon record per line, one column set  |
+| `diff`  | unified diff lines; `+` and `-` are toned |
+
+```text
+nu:15  run  open a.nu | diff b.nu | block "diff" --kind diff
+```
+
+The panel shows the title, a rule, and the diff rows above the prompt. A block
+wider than the panel is cut to the width, and a tall one names the rows it
+keeps.
+
+## What it leaves on disk
+
+| file              | holds                                                                         |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `nu-journal.nuon` | one row per call: the exact bytes, the term, the cwd, the exit, the bytes out |
+| `nu-jets.nuon`    | one row per kept line; the last row for a name is the one in force            |
+| `cards/<id>.txt`  | the whole answer of call `<id>`; `recall <id>` gives it back                  |
+| `nu-cwd`          | where `cd` left the shell, for the agent and the panel alike                  |
+| `nu-blocks.nuon`  | one row per rich block; the last row for an id is the row in force            |
+
+Every file is nuon and JSON at once. Read one from nu with `--raw`, so `open`
+does not try to parse the whole multi-line file as one value:
+
+```nu
+open --raw nu-journal.nuon | lines | each { from nuon } | last 5
+```
+
+The journal keeps the bytes and the term on purpose. A later pass can compare
+terms across rows and propose which parts of a call are settled and which stay
+open. This release keeps the shape and proposes nothing.
+
+## Why it answers this way
+
+- **The markup sits beside the page.** A person learns a wiki by seeing the
+  markup next to what it makes. A model learns a shell the same way, so the call
+  and its value stay in one block.
+- **A page is given arguments.** A call is not a string alone. The journal
+  records the directory and the scope it ran in, so a row means one thing.
+- **Effects wait.** `check` shows the residual; `run` releases it.
+- **The environment, not a catalogue.** The tool declares five rules and asks
+  the live scope for everything else.
+- **Semi-automation.** `keep` is a person's act or a proposal. Nothing is
+  promoted to a name by repetition alone.
 
 ## Development
 

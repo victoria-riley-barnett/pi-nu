@@ -9,6 +9,9 @@
 
 const DECLARATIONS = new Set([
   "alias",
+  // `cd` must run at the top level, or the new directory belongs to a
+  // subexpression and the next statement sees the old one.
+  "cd",
   "const",
   "def",
   "def-env",
@@ -200,6 +203,19 @@ export function splitStatements(command: string) {
   return splitAt(command, new Set([";", "\n"]));
 }
 
+/** The stages of one statement: the parts between `|` at depth zero. */
+export function pipelineStages(statement: string) {
+  return splitAt(statement, new Set(["|"]));
+}
+
+/**
+ * The term a call means: one stage list per statement. The journal keeps this
+ * beside the exact bytes, so a later pass can compare traces.
+ */
+export function termOf(command: string) {
+  return splitStatements(command).map(pipelineStages);
+}
+
 function isDeclaration(statement: string) {
   const first = statement.split(/[\s(]/, 1)[0]?.toLowerCase() ?? "";
 
@@ -212,12 +228,17 @@ function isDeclaration(statement: string) {
 
 /**
  * The script that prints every statement's value, or null when the command is
- * one statement and the display hook already renders it.
+ * one statement and the display hook already renders it. Pass `force` when a
+ * later statement follows the command, so the hook no longer sees its value.
  */
-export function wrapStatements(command: string, render = "__show") {
+export function wrapStatements(
+  command: string,
+  render = "__show",
+  force = false,
+) {
   const statements = splitStatements(command);
 
-  if (statements.length < 2) {
+  if (statements.length === 0 || (!force && statements.length < 2)) {
     return null;
   }
 

@@ -1,0 +1,213 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type {
+  ExtensionAPI,
+  ExtensionToolContext,
+} from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import nuBashExtension from "./index";
+
+type RegisteredTool = Parameters<ExtensionAPI["registerTool"]>[0];
+type ToolResult = Awaited<ReturnType<RegisteredTool["execute"]>>;
+
+/**
+ * Runs the real `nu`, so the shipped config, the statement wrapping and the
+ * saved PWD meet each other the way they do in a session.
+ */
+describe("nushell tool calls", () => {
+  let tool: RegisteredTool;
+  let sessionDir: string;
+
+  beforeEach(async () => {
+    const tools = new Map<string, RegisteredTool>();
+    const api = {
+      events: { emit: vi.fn() },
+      registerCommand: vi.fn(),
+      registerTool: (entry: RegisteredTool) => {
+        tools.set(entry.name, entry);
+      },
+      registerShortcut: vi.fn(),
+      on: vi.fn(),
+    } as unknown as ExtensionAPI;
+
+    nuBashExtension(api);
+    sessionDir = await mkdtemp(join(tmpdir(), "nu-tool-spec-"));
+    tool = tools.get("bash") as RegisteredTool;
+  });
+
+  afterEach(async () => {
+    await rm(sessionDir, { recursive: true, force: true });
+  });
+
+  function textOf(result: ToolResult) {
+    return result.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("\n")
+      .trim();
+  }
+
+  /** The answer without the header line that names the call. */
+  function answerOf(result: ToolResult) {
+    return textOf(result).split("\n").slice(1).join("\n");
+  }
+
+  function run(
+    command: string,
+    extra: { mode?: string; keep?: string } = {},
+    cwd = sessionDir,
+  ) {
+    return tool.execute(
+      "spec",
+      { command, ...extra } as Parameters<RegisteredTool["execute"]>[1],
+      undefined,
+      undefined,
+      {
+        cwd,
+        sessionManager: { getSessionDir: () => sessionDir },
+      } as unknown as ExtensionToolContext,
+    );
+  }
+
+  function journalPath() {
+    return join(sessionDir, "nu-journal.nuon");
+  }
+
+  it("names the call first, then its answer", async () => {
+    const result = await run("1 + 1");
+
+    expect(textOf(result)).toMatch(/^nu:1 {2}run {2}1 \+ 1$/m);
+    expect(answerOf(result)).toBe("2");
+  }, 30_000);
+
+  it("renders every statement's value", async () => {
+    const result = await run("let a = 1\n$a + 1");
+
+    expect(answerOf(result)).toBe("2");
+  }, 30_000);
+
+  it("keeps a program's first line in the answer, not the whole of it", async () => {
+    const result = await run("let a = 1\n$a + 1");
+
+    expect(textOf(result).split("\n")[0]).toBe("nu:1  run  let a = 1 …");
+  }, 30_000);
+
+  it("keeps every answer as a card, and recall gives it back", async () => {
+    await run("ls | length");
+    await run("1 + 1");
+
+    const body = await readFile(join(sessionDir, "cards", "1.txt"), "utf-8");
+    expect(body.trim()).toMatch(/^\d+$/);
+
+    const back = await run("recall 1");
+
+    expect(answerOf(back)).toBe(body.trim());
+  }, 30_000);
+
+  it("answers a card that is not there with a value", async () => {
+    const result = await run("recall 99");
+
+    expect(answerOf(result)).toContain("(problem missing");
+    expect(answerOf(result)).toContain("cards/99.txt");
+  }, 30_000);
+
+  it("cuts a long answer, names its card, and keeps all of it", async () => {
+    const result = await run("seq 1 8000");
+    const text = textOf(result);
+    const id = text.match(/the whole answer: recall (\d+)/)?.[1];
+
+    expect(text).toContain("(problem truncated");
+    expect(id).toBeTruthy();
+
+    const card = await readFile(
+      join(sessionDir, "cards", `${id}.txt`),
+      "utf-8",
+    );
+
+    expect(card.trim().split("\n")).toHaveLength(8000);
+  }, 30_000);
+
+  it("keeps the directory after a `cd` that printed nothing", async () => {
+    await run("cd /tmp");
+
+    const result = await run("pwd");
+
+    expect(answerOf(result)).toBe("/private/tmp");
+  }, 30_000);
+
+  it("refuses a bash habit with the line to copy", async () => {
+    const result = await run("ls /nope 2>/dev/null");
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("(problem bashism");
+    expect(textOf(result)).toContain("err>");
+  }, 30_000);
+
+  it("says what a line means and runs nothing", async () => {
+    const file = join(sessionDir, "keep.txt");
+    await writeFile(file, "here");
+
+    const result = await run(`rm ${file}`, { mode: "check" });
+
+    expect(textOf(result)).toMatch(/^nu:1 {2}check {2}/);
+    expect(answerOf(result)).toContain("1 statement");
+    expect(answerOf(result)).toContain(`rm ${file}`);
+    await expect(readFile(file, "utf-8")).resolves.toBe("here");
+  }, 30_000);
+
+  it("answers a name from the scope it would run in", async () => {
+    const result = await run("open", { mode: "describe" });
+
+    expect(answerOf(result)).toContain('(name "open")');
+    expect(answerOf(result)).toContain("(command open");
+  }, 30_000);
+
+  it("answers a wrong name with its neighbours, and not as an error", async () => {
+    const result = await run("opne", { mode: "describe" });
+
+    expect(result.isError).toBe(false);
+    expect(answerOf(result)).toContain("(problem unbound");
+    expect(answerOf(result)).toContain("open");
+  }, 30_000);
+
+  it("reads a folder as rows a person recognizes", async () => {
+    await mkdir(join(sessionDir, "notes"), { recursive: true });
+    await writeFile(join(sessionDir, "notes", "a.md"), "# A");
+
+    const result = await run("notes", { mode: "outline" });
+
+    expect(answerOf(result)).toContain("a.md");
+    expect(answerOf(result)).toMatch(/\d+b \d{4}-\d{2}-\d{2}/);
+  }, 30_000);
+
+  it("keeps a line as a jet, then calls it by its name", async () => {
+    const kept = await run("ls | length", { keep: "count-files" });
+    expect(answerOf(kept)).toContain("(jet count-files");
+
+    const called = await run("count-files");
+
+    expect(answerOf(called)).toContain("jet  ls | length");
+    expect(called.isError).toBe(false);
+  }, 30_000);
+  it("keeps one row per call, with the line and the term", async () => {
+    await run("ls | length");
+    await run("pwd");
+
+    const rows = (await readFile(journalPath(), "utf-8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      id: 1,
+      by: "agent",
+      mode: "run",
+      text: "ls | length",
+      term: [["ls", "length"]],
+    });
+    expect(rows[1]).toMatchObject({ id: 2, text: "pwd" });
+  }, 30_000);
+});

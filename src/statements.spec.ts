@@ -94,4 +94,16 @@ describe("wrapStatements", () => {
       ].join("\n"),
     );
   });
+
+  it("wraps one statement when a later statement needs its value", () => {
+    expect(wrapStatements("ls /tmp", "__show", true)).toBe(
+      "(ls /tmp) | __show | print",
+    );
+  });
+
+  it("keeps `cd` at the top level so the next statement sees the directory", () => {
+    expect(wrapStatements("cd /tmp\nls", "__show", true)).toBe(
+      ["cd /tmp", "(ls) | __show | print"].join("\n"),
+    );
+  });
 });

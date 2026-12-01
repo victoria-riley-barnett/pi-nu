@@ -96,7 +96,9 @@ describe("nushell agent calls", () => {
     const [, args] = lastSpawnCall();
     const command = "ls";
 
-    expect(args.at(-1)).toBe(command);
+    expect(args.at(-1)).toBe(
+      `(${command}) | __show | print\ntry { $env.PWD | save --force $env.PI_NU_CWD_STATE } catch { null }`,
+    );
     expect(args.slice(0, -2)).toEqual(["--config", args[1]]);
     expect(args[1]).toMatch(/[/\\]nu[/\\]agent\.nu$/);
   });
@@ -111,6 +113,15 @@ describe("nushell agent calls", () => {
     ).toBe(join(sessionDir, "nu-cwd"));
   });
 
+  it("appends the PWD save that the display hook cannot do for `cd`", async () => {
+    await run("cd /tmp", "/tmp");
+
+    const [, args] = lastSpawnCall();
+
+    expect(args.at(-1)).toBe(
+      "cd /tmp\ntry { $env.PWD | save --force $env.PI_NU_CWD_STATE } catch { null }",
+    );
+  });
   it("runs the next command in the directory the last call saved", async () => {
     const saved = await mkdtemp(join(tmpdir(), "nu-cwd-saved-"));
 

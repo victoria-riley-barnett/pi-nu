@@ -8,6 +8,9 @@ $env.config.show_banner = false
 
 # Renders one value as text or NUON. The display hook uses it for the last value
 # of a single-statement call, and the tool calls it once per statement.
+# A long list renders as one row per line, so the line budget can cut it: a
+# single wide line would slip under the byte limit and cost the model thousands
+# of tokens it never asked for.
 def __show [] {
     let x = $in
     let t = ($x | describe)
@@ -18,9 +21,88 @@ def __show [] {
         $"($x)"
     } else if ($t | str starts-with "list<string") {
         $x | str join (char nl)
+    } else if ($t | str starts-with "list<") or ($t | str starts-with "table<") {
+        let rows = (try { $x | collect } catch { $x })
+
+        if ($rows | length) > 20 {
+            $rows | each {|item| $item | to nuon } | str join (char nl)
+        } else {
+            $x | to nuon
+        }
     } else {
         try { $x | to nuon } catch { $x | table | to text }
     }
+}
+
+# One answer again, whole, by the id its call printed: `recall 7`.
+# A card is the handle an answer carries, so an old answer costs nothing until a
+# later call asks for it.
+def recall [id: int] {
+    let dir = ($env.PI_NU_CARDS? | default "")
+
+    if $dir == "" {
+        return ("(problem usage" + (char nl) + "  (say \"This shell keeps no cards.\")" + (char nl) + ")")
+    }
+
+    let n = ($id | into string)
+    let name = ($n + ".txt")
+    let path = ($dir | path join $name)
+
+    if not ($path | path exists) {
+        let shown = ("cards/" + $name)
+        let body = ("(problem missing" + (char nl) + "  (path " + (char dq) + $shown + (char dq) + ")" + (char nl) + ")")
+        return $body
+    }
+
+    open --raw $path
+}
+
+# One rich row for the REPL: `open a.nu | diff b.nu | block "diff" --kind diff`.
+# The row goes to the file $env.PI_NU_BLOCKS names, one row per line, and the id
+# comes back as the value, so a later call can replace the same block.
+def block [title: string, --kind (-k): string = "note", --tone (-t): string = ""] {
+    let x = $in
+
+    if $kind not-in ["note" "table" "diff"] {
+        error make {msg: $"block --kind takes note, table or diff, not ($kind)"}
+    }
+
+    let tone = if $tone == "" {
+        null
+    } else if $tone in ["accent" "dim" "error"] {
+        $tone
+    } else {
+        error make {msg: $"block --tone takes accent, dim or error, not ($tone)"}
+    }
+
+    let path = ($env.PI_NU_BLOCKS? | default "")
+
+    if $path == "" {
+        error make {msg: "block needs PI_NU_BLOCKS: the panel that opens this shell sets it to its blocks file."}
+    }
+
+    # A table body is one record a line, so the panel can align its columns.
+    # A table body is one record a line, so the panel can align its columns.
+    let body = if ($x | describe | str starts-with "string") {
+        $x
+    } else if $kind == "table" {
+        let rows = (try { $x | collect } catch { $x })
+        let t = ($rows | describe)
+
+        if ($t | str starts-with "table<") or ($t | str starts-with "list<") {
+            $rows | each {|row| $row | to nuon} | str join (char nl)
+        } else {
+            $x | to nuon
+        }
+    } else {
+        $x | to nuon
+    }
+    let id = (random uuid)
+    let row = {id: $id, title: $title, kind: $kind, body: $body, tone: $tone}
+
+    ((($row | to json -r)) + (char nl)) | save --append $path
+
+    $id
 }
 
 $env.config.hooks.display_output = {||
