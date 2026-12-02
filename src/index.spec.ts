@@ -2,7 +2,6 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 import { afterEach, vi } from "vitest";
 
 import { bashismHints, repairOf, truncateBashToolOutput } from "./index";
@@ -28,7 +27,8 @@ describe("truncateBashToolOutput", () => {
     tempDir = await mkdtemp(join(tmpdir(), "nu-tool-cwd-"));
     stateDir = await mkdtemp(join(tmpdir(), "nu-tool-state-"));
 
-    const output = "x".repeat(DEFAULT_MAX_BYTES + 1);
+    const lines = Array.from({ length: 4000 }, (_, i) => `${i}`);
+    const output = lines.join("\n");
     const expectedPath = join(stateDir, "cards", "7.txt");
     const result = await truncateBashToolOutput(output, {
       cwd: tempDir,
@@ -37,7 +37,10 @@ describe("truncateBashToolOutput", () => {
     });
 
     expect(result.truncated).toBe(true);
-    expect(result.output).toBe(output.slice(-result.output.length));
+    // Both ends stay: the first rows and the last, never one half alone.
+    expect(result.output.startsWith("0\n1\n2\n")).toBe(true);
+    expect(result.output.trimEnd().endsWith("3999")).toBe(true);
+    expect(result.output).toContain("recall 7");
     expect(result.problem).toMatchObject({
       kind: "truncated",
       path: "cards/7.txt",

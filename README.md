@@ -94,9 +94,9 @@ jet  ls | length
 
 ## Ask for an old answer
 
-Every answer is kept whole as a card, `cards/<id>.txt`. A long answer shows its
-tail and names its card, so the bytes cost nothing until a later call asks for
-them.
+Every answer is kept as a card, `cards/<id>.txt`, and its id is the one on the
+call's first line. The answer shows its tail and names its card, so the bytes
+cost nothing until a later call asks for them.
 
 ```text
 nu:13  run  pnpm test
@@ -109,26 +109,52 @@ nu:13  run  pnpm test
 the whole answer: recall 13
 ```
 
-`recall` is a command in the config, not a mode. Ask for the card and the whole
-of it comes back:
+`recall` is a command in the config, not a mode. It answers with the card's
+lines, so a verb narrows the card before the bytes come back:
 
 ```text
-nu:14  run  recall 13
+nu:14  run  recall 13 | first 3
+RUN  v2.1.8 /Users/v/projects/tech/pi-nu
+ ✓ src/bar.spec.ts (16 tests) 41ms
+ ✓ src/index.spec.ts (44 tests) 63ms
 ```
+
+`where`, `skip`, `last` and `length` work the same way. A card that holds one
+JSON value parses, so `recall 13 | get name` reads a field. `recall 13 --raw`
+returns the text whole.
 
 A card that is not there answers with a value: `(problem missing (path
-"cards/99.txt"))`.
+"cards/99.txt"))`. A card over 2 MB keeps its head and its tail, and one line
+says how many bytes went.
 
-## The REPL, typed
+## The prompt
 
-No modifier is needed. End a message with `/repl` and the panel opens on that
-message, which stays the draft. Nothing is sent.
+The prompt is the REPL. `ctrl+alt+n`, or a message ending in `/repl`, hands the
+box to Nushell: enter runs the line where it stands, the answer appears above it,
+and the border says which reader has the prompt.
 
 ```text
-why is index.ts so big? /repl
+─ nu ~/projects/tech/pi-nu ──────────────────────────────────────
+│ ls | where size > 1mb
 ```
 
-Inside the panel, a line that starts with `:` is a verb, not Nushell:
+`esc` hands the same box back to the agent and keeps the output on screen, so
+the next line is a message. `ctrl+alt+n` again returns it to nu. The verbs stay
+in the line, where a keyboard can reach them:
+
+| verb     | what it does                                   |
+| -------- | ---------------------------------------------- |
+| `:send`  | puts what the REPL printed under the message   |
+| `:clear` | drops the bar's lines                          |
+| `:q`     | gives the prompt back to pi, and hides the bar |
+| `:panel` | opens the big table view, `ctrl+alt+o`         |
+
+## The REPL panel
+
+`ctrl+alt+o`, or `:panel`, opens a panel over the editor for a page of output.
+It holds the editor slot, so pi's input waits under it.
+
+In the panel, a line that starts with `:` is a verb, not Nushell:
 
 | verb    | what it does                                                  |
 | ------- | ------------------------------------------------------------- |
@@ -138,6 +164,38 @@ Inside the panel, a line that starts with `:` is a verb, not Nushell:
 A block goes first, as `### title` and its body. `^S` sends and `esc` closes
 where a keyboard has them. The footer names the verbs:
 `enter run · :send · :q`.
+
+## The footer
+
+pi draws two rows under the input. This extension draws both, in pi's shape:
+where you are, then what the turn has cost.
+
+```text
+~/projects/tech/pi-nu · main · drifting-river            rex drifting-river
+↑144k ↓58k · cache 99.7% · $0.170 · ctx 13%/1M █░░░░ · auto   deepseek-flash • high
+```
+
+A dim label, a bright value, and no letter that stands for a word. The cache
+rate and the context turn yellow, then red, as they go bad. The rex chip is the
+session this block belongs to, and it is absent outside rex.
+
+A narrow pane drops the words before it drops a number:
+
+```text
+↑246k ↓70k · cache 99.6% · $0.028 · ctx 15%/1M █░░░░ · auto   deepseek-flash • high
+↑246k ↓70k · 99.6% · $0.028 · 15%/1M █░░░░                     deepseek-flash • high
+99.6% · $0.028 · 15%/1M █░░░░                                  deepseek-flash • high
+15%/1M █░░░░                                                   deepseek-flash • high
+```
+
+A bare green `99.6%` still reads as the cache, because it prints a tenth where
+the context prints none. Past the numbers, the tokens go first: they are a
+curiosity, the cost is the meter. The context stays to the end, since it is what
+ends a turn.
+
+While the REPL holds the editor slot, the same two rows say what the panel
+holds — its directory, its block count, its keys — so opening it never moves
+the floor.
 
 ## Rich blocks
 

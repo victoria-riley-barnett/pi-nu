@@ -34,10 +34,12 @@ def __show [] {
     }
 }
 
-# One answer again, whole, by the id its call printed: `recall 7`.
+# One answer again, by the id its call printed: `recall 7`.
 # A card is the handle an answer carries, so an old answer costs nothing until a
-# later call asks for it.
-def recall [id: int] {
+# later call asks for it. The value is the card's lines, so a verb narrows it
+# before the bytes come back: `recall 7 | first 20`, `recall 7 | where $it =~ x`.
+# `recall 7 --raw` gives the whole text back instead.
+def recall [id: int, --raw (-r)] {
     let dir = ($env.PI_NU_CARDS? | default "")
 
     if $dir == "" {
@@ -54,7 +56,19 @@ def recall [id: int] {
         return $body
     }
 
-    open --raw $path
+    if $raw {
+        return (open --raw $path)
+    }
+
+    let text = (open --raw $path)
+
+    # A card that holds one JSON value parses, so `recall 7 | get name` works.
+    if ($text | str trim | str substring 0..<1) in ["{" "["] {
+        return ($text | from json)
+    }
+
+    # A list prints its own addresses, so a slice says where in the card it sits.
+    $text | lines
 }
 
 # One rich row for the REPL: `open a.nu | diff b.nu | block "diff" --kind diff`.

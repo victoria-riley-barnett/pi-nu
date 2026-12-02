@@ -94,16 +94,27 @@ describe("nushell tool calls", () => {
     expect(textOf(result).split("\n")[0]).toBe("nu:1  run  let a = 1 …");
   }, 30_000);
 
-  it("keeps every answer as a card, and recall gives it back", async () => {
+  it("keeps every answer as a card, and recall --raw gives it back", async () => {
     await run("ls | length");
     await run("1 + 1");
 
     const body = await readFile(join(sessionDir, "cards", "1.txt"), "utf-8");
     expect(body.trim()).toMatch(/^\d+$/);
 
-    const back = await run("recall 1");
+    const back = await run("recall 1 --raw");
 
     expect(answerOf(back)).toBe(body.trim());
+  }, 30_000);
+
+  it("answers a card with its lines, so a verb narrows it", async () => {
+    const answer = await run("seq 1 8000");
+    const id = textOf(answer).match(/the whole answer: recall (\d+)/)?.[1];
+
+    const head = await run(`recall ${id} | first 3`);
+    expect(answerOf(head).split("\n")).toEqual(["1", "2", "3"]);
+
+    const counted = await run(`recall ${id} | where $it == "8000" | length`);
+    expect(answerOf(counted).trim()).toBe("1");
   }, 30_000);
 
   it("answers a card that is not there with a value", async () => {
@@ -135,6 +146,34 @@ describe("nushell tool calls", () => {
     const result = await run("pwd");
 
     expect(answerOf(result)).toBe("/private/tmp");
+  }, 30_000);
+
+  it("runs an alias from the person's own config", async () => {
+    const config = join(sessionDir, "user-config.nu");
+    await writeFile(
+      config,
+      [
+        "alias hello = echo hello",
+        "$env.PI_NU_ALIAS_PROOF = 'from the user config'",
+        "",
+      ].join("\n"),
+    );
+    const saved = process.env.PI_NU_USER_CONFIG;
+    process.env.PI_NU_USER_CONFIG = config;
+
+    try {
+      const aliased = await run("hello");
+      const fromEnv = await run("$env.PI_NU_ALIAS_PROOF");
+
+      expect(answerOf(aliased)).toBe("hello");
+      expect(answerOf(fromEnv)).toBe("from the user config");
+    } finally {
+      if (saved === undefined) {
+        delete process.env.PI_NU_USER_CONFIG;
+      } else {
+        process.env.PI_NU_USER_CONFIG = saved;
+      }
+    }
   }, 30_000);
 
   it("refuses a bash habit with the line to copy", async () => {

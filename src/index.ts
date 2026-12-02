@@ -9,20 +9,17 @@ import {
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type {
   AgentToolResult,
   InputEventResult,
 } from "@earendil-works/pi-coding-agent";
 import {
   type BashOperations,
-  CustomEditor,
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
   type ExtensionAPI,
   type ExtensionContext,
   formatSize,
-  truncateTail,
 } from "@earendil-works/pi-coding-agent";
 import type {
   AutocompleteItem,
@@ -30,19 +27,31 @@ import type {
   AutocompleteSuggestions,
 } from "@earendil-works/pi-tui";
 import {
-  sliceByColumn,
-  truncateToWidth,
-  visibleWidth,
-} from "@earendil-works/pi-tui";
-import {
   getSetting,
   type SettingDefinition,
 } from "@juanibiapina/pi-extension-settings";
 import { Type } from "@sinclair/typebox";
 
+import {
+  BAR_KEYS,
+  type BarLine,
+  barComponent,
+  NuPrompt,
+  type PromptMode,
+  verbOf,
+} from "./bar";
 import { BLOCKS_ENV, BLOCKS_FILE, type Block, readBlocks } from "./blocks";
 import { checkLine, formatCheck } from "./check";
 import { type CommandCompletionItem, getCommandSuggestions } from "./command";
+import { AGENT_CONFIG, configFor } from "./config";
+import { capCard, keepBothEnds } from "./cut";
+import {
+  type FooterFacts,
+  footerRows,
+  measure,
+  type ReplFacts,
+  type UsageTotals,
+} from "./footer";
 import {
   getHistoryQuery,
   getRecentFirstHistoryItems,
@@ -59,13 +68,8 @@ import {
 } from "./journal";
 import { formatOutline, outlineOf } from "./outline";
 import { formatProblem, nearLine, type Problem } from "./problem";
-import {
-  NuRepl,
-  REPL_HINT,
-  type ReplEntry,
-  type ReplStatus,
-  shortenHome,
-} from "./repl";
+import { NuRepl, REPL_HINT, type ReplEntry, type ReplStatus } from "./repl";
+import { rexSessionLabel } from "./rex";
 import {
   describeName,
   formatDescription,
@@ -82,6 +86,10 @@ const CANCEL_HINT = "Press Escape to cancel.";
 const CWD_STATE_FILE = "nu-cwd";
 /** Every answer lands here as one card, so a later call can read it again. */
 const CARD_FOLDER = "cards";
+
+/** A card over this size keeps its head and its tail instead of all of it. */
+export { CARD_MAX_BYTES, capCard } from "./cut";
+
 /** How much of the call's first line the answer repeats. */
 const HEAD_ROOM = 60;
 /** More lines than this go to the agent as a file, not as editor text. */
@@ -217,7 +225,11 @@ class NuAutocompleteProvider implements AutocompleteProvider {
   }
 }
 
-class NuEditor extends CustomEditor {
+/**
+ * pi's editor with nu's autocomplete on it, and the bar's deps threaded in. The
+ * mode lives in the bar, so the editor never owns what a line means.
+ */
+class NuEditor extends NuPrompt {
   override setAutocompleteProvider(provider: AutocompleteProvider) {
     super.setAutocompleteProvider(new NuAutocompleteProvider(provider));
   }
@@ -249,11 +261,9 @@ function killNushellProcessTree(pid?: number) {
 
 /**
  * The shipped config sets the render rule for agent calls: one value, rendered
- * as text or NUON. It also saves PWD, since `nu -c` starts a new shell.
+ * as text or NUON. It also saves PWD, since `nu -c` starts a new shell. The
+ * file a call reads is `configFor`, which puts the person's own config first.
  */
-const AGENT_CONFIG = fileURLToPath(new URL("../nu/agent.nu", import.meta.url));
-/** The REPL draws tables for a person, so it reads its own config. */
-const REPL_CONFIG = fileURLToPath(new URL("../nu/repl.nu", import.meta.url));
 
 /**
  * Sizes the REPL in proportion to the terminal, near a quarter of the screen.
@@ -270,57 +280,15 @@ export function replRows(terminalRows: number) {
   );
 }
 
-/** The footer's left side: the REPL's directory, state and scroll position. */
-export function replFooterLeft(status: ReplStatus) {
-  const parts = [`nu ${shortenHome(status.cwd)}`];
-
-  if (status.message) {
-    parts.push(status.message);
-  }
-
-  if (status.hiddenAbove > 0 || status.hiddenBelow > 0) {
-    const count = (value: number) => (value > 99 ? "99+" : String(value));
-
-    parts.push(
-      [
-        status.hiddenAbove > 0 ? `↑${count(status.hiddenAbove)}` : "",
-        status.hiddenBelow > 0 ? `↓${count(status.hiddenBelow)}` : "",
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
-  }
-
-  return parts.join(" · ");
-}
-
-/** Keeps the end of a footer label, where the directory and scroll marker live. */
-export function fitFooterLeft(text: string, room: number) {
-  if (visibleWidth(text) <= room) {
-    return text;
-  }
-
-  if (room < 2) {
-    return "";
-  }
-
-  const tail = sliceByColumn(
-    text,
-    Math.max(0, visibleWidth(text) - room + 1),
-    room - 1,
-    true,
-  );
-
-  return `…${tail}`;
-}
-
-/** The footer's right side: the key that matters now. */
-export function replFooterRight(status: ReplStatus) {
-  if (status.busy) {
+/** The keys the REPL answers to now, for the right side of the footer. */
+function replKeys(status: ReplStatus | null) {
+  if (status?.busy) {
     return "^C cancel";
   }
 
-  return status.hiddenAbove > 0 ? `↑↓ scroll · ${REPL_HINT}` : REPL_HINT;
+  return status && status.hiddenAbove > 0
+    ? `↑↓ scroll · ${REPL_HINT}`
+    : REPL_HINT;
 }
 
 /**
@@ -376,6 +344,9 @@ export function bashismHints(command: string) {
  */
 const SAVE_CWD =
   "try { $env.PWD | save --force $env.PI_NU_CWD_STATE } catch { null }";
+
+/** The agent config built last, for a call that runs without a state dir. */
+let agentConfigPath: string | undefined;
 
 function getNuArgs(
   command: string,
@@ -435,7 +406,7 @@ async function saveCard(dir: string, name: string, text: string) {
 
   try {
     await mkdir(folder, { recursive: true });
-    await writeFile(path, text);
+    await writeFile(path, capCard(text));
     return `${CARD_FOLDER}/${name}.txt`;
   } catch {
     // A card that cannot be written never costs the call its answer.
@@ -444,15 +415,16 @@ async function saveCard(dir: string, name: string, text: string) {
 }
 
 /**
- * A long answer shows its tail. The card keeps the whole of it, and the
- * refusal names the card, never the tree the call works in.
+ * A long answer keeps its first lines and its last, with a mark where the rest
+ * went. The card keeps the whole of it, and the refusal names the card, never
+ * the tree the call works in.
  */
 export async function truncateBashToolOutput(
   output: string,
   options: { cwd: string; dir: string; name: string },
 ) {
   const card = await saveCard(options.dir, options.name, output);
-  const truncation = truncateTail(output, {
+  const cut = keepBothEnds(output, {
     maxBytes: getPositiveSetting(
       "maxOutputBytes",
       DEFAULT_MAX_BYTES,
@@ -463,11 +435,12 @@ export async function truncateBashToolOutput(
       DEFAULT_MAX_LINES,
       options.cwd,
     ),
+    id: options.name,
   });
 
-  if (!truncation.truncated) {
+  if (!cut.truncated) {
     return {
-      output: truncation.content,
+      output: cut.content,
       truncated: false,
       problem: null,
       path: card,
@@ -477,12 +450,12 @@ export async function truncateBashToolOutput(
   const problem: Problem = {
     kind: "truncated",
     path: card ?? `${CARD_FOLDER}/${options.name}.txt`,
-    lines: `${truncation.outputLines}/${truncation.totalLines}`,
-    bytes: `${formatSize(truncation.outputBytes)}/${formatSize(truncation.totalBytes)}`,
+    lines: `${cut.outputLines}/${cut.totalLines}`,
+    bytes: `${formatSize(cut.outputBytes)}/${formatSize(cut.totalBytes)}`,
   };
 
   return {
-    output: truncation.content,
+    output: cut.content,
     truncated: true,
     problem,
     path: card,
@@ -925,10 +898,10 @@ function outlineCall(
 
 async function describeCall(
   journal: Journal,
-  call: { id: number; text: string; cwd: string },
+  call: { id: number; text: string; cwd: string; config: string },
 ): Promise<ToolReply> {
   const target = call.text.trim();
-  const entries = await scopeOf(call.cwd, AGENT_CONFIG);
+  const entries = await scopeOf(call.cwd, call.config);
   const jets = jetNames(journal.jets());
 
   const answer = (body: Array<string>) => {
@@ -966,7 +939,7 @@ async function describeCall(
   }
 
   if (entries.some((entry) => entry.name === target)) {
-    const described = await describeName(target, call.cwd, AGENT_CONFIG);
+    const described = await describeName(target, call.cwd, call.config);
 
     if (described) {
       body.push(formatDescription(target, described));
@@ -991,7 +964,7 @@ async function describeCall(
 
 async function checkCall(
   journal: Journal,
-  call: { id: number; text: string; cwd: string; dir: string },
+  call: { id: number; text: string; cwd: string; dir: string; config: string },
 ): Promise<ToolReply> {
   if (!call.text) {
     return reply({
@@ -1007,7 +980,7 @@ async function checkCall(
 
   const check = await checkLine(call.text, {
     cwd: call.cwd,
-    config: AGENT_CONFIG,
+    config: call.config,
     dir: call.dir,
     name: String(call.id),
   });
@@ -1056,6 +1029,7 @@ async function checkCall(
 async function runCall(options: {
   journal: Journal;
   id: number;
+  config: string;
   text: string;
   cwd: string;
   cwdStatePath: string;
@@ -1064,7 +1038,7 @@ async function runCall(options: {
   onUpdate?: (update: BashToolUpdate) => void;
   timeout?: number;
 }): Promise<ToolReply> {
-  const { journal, id, text, cwd, dir } = options;
+  const { journal, id, text, cwd, dir, config } = options;
 
   if (!text) {
     return reply({
@@ -1130,7 +1104,11 @@ async function runCall(options: {
       combinedSignal,
       options.onUpdate,
       options.cwdStatePath,
-      { cards: join(dir, CARD_FOLDER), blocks: join(dir, BLOCKS_FILE) },
+      {
+        cards: join(dir, CARD_FOLDER),
+        blocks: join(dir, BLOCKS_FILE),
+        config,
+      },
     );
 
     const kept = await truncateBashToolOutput(result.output, {
@@ -1159,10 +1137,7 @@ async function runCall(options: {
         formatProblem({ kind: "timeout", seconds: options.timeout ?? 0 }),
       );
     } else if (result.exitCode !== 0) {
-      const unbound = unboundIn(
-        result.output,
-        await scopeOf(cwd, AGENT_CONFIG),
-      );
+      const unbound = unboundIn(result.output, await scopeOf(cwd, config));
 
       if (unbound) {
         body.push(formatProblem(unbound));
@@ -1210,6 +1185,330 @@ async function runCall(options: {
   }
 }
 
+/**
+ * The footer in `footer.ts` replaces pi's own, so it has to outlive one panel:
+ * the REPL hands it its state and takes it back on close, and the rex chip
+ * arrives from a call that outlives the first frame.
+ */
+let footerTui: { requestRender(force?: boolean): void } | undefined;
+let footerRepl: ReplFacts | null = null;
+let footerRex: string | null = null;
+
+/** What the REPL put in the footer, or null while the panel is closed. */
+export function footerReplFacts() {
+  return footerRepl;
+}
+
+/**
+ * The REPL that takes the prompt: what it has printed, and which reader the
+ * next line goes to. `chat` is closed in the sense that matters — the line
+ * belongs to the agent — while the output stays on screen above it.
+ */
+interface Bar {
+  open: boolean;
+  mode: PromptMode;
+  lines: BarLine[];
+  cwd: string;
+  busy: boolean;
+  rows: number;
+}
+
+const bar: Bar = {
+  open: false,
+  mode: "chat",
+  lines: [],
+  cwd: "",
+  busy: false,
+  rows: 6,
+};
+
+/** The panel, when the big table view is open. The bar is quiet under it. */
+let panelFacts: ReplFacts | null = null;
+/** Repaints the bar, set once pi builds the widget. */
+let barRender: () => void = () => {};
+/** The session the bar draws on, set on the first open. */
+let barSession: ExtensionContext | undefined;
+
+/** The bar's last lines, as the footer says them. */
+function barFooter(): ReplFacts | null {
+  if (!bar.open) {
+    return null;
+  }
+
+  return {
+    cwd: bar.cwd,
+    blocks: bar.lines.filter((line) => line.kind === "command").length,
+    message: bar.busy
+      ? "running"
+      : bar.mode === "nu"
+        ? "nu holds the prompt"
+        : "esc returns to nu",
+    keys: bar.mode === "nu" ? BAR_KEYS : REPL_HINT,
+  };
+}
+
+/** One place that decides what the footer says about the REPL. */
+function refreshFooter() {
+  footerRepl = panelFacts ?? barFooter();
+  footerTui?.requestRender();
+}
+
+/** Adds a line the bar shows, and keeps the buffer from growing without end. */
+function barLine(kind: BarLine["kind"], text: string) {
+  for (const line of text.split("\n")) {
+    bar.lines.push({ kind, text: line });
+  }
+
+  if (bar.lines.length > 400) {
+    bar.lines = bar.lines.slice(-400);
+  }
+
+  barRender();
+}
+
+/** Hands the prompt to nu, or back to the agent. The bar stays either way. */
+function barMode(mode: PromptMode) {
+  bar.mode = mode;
+  refreshFooter();
+  barRender();
+}
+
+/**
+ * Runs one typed line in the shell pi-nu already uses for its tool, and puts the
+ * answer in the bar. A verb is not Nushell: `:send` hands the answer to the
+ * message, `:clear` drops it, `:q` gives the prompt back to pi.
+ */
+async function runBarLine(line: string) {
+  const ctx = barSession;
+
+  if (!ctx || bar.busy) {
+    return;
+  }
+
+  const verb = verbOf(line);
+
+  if (verb) {
+    await barVerb(verb, ctx);
+    return;
+  }
+
+  const stateDir = getStateDir(ctx);
+  const cwdStatePath = join(stateDir, CWD_STATE_FILE);
+
+  bar.busy = true;
+  barLine("command", line);
+  refreshFooter();
+
+  try {
+    const result = await executeNushellCommand(
+      line,
+      readSavedCwd(cwdStatePath, ctx.cwd),
+      undefined,
+      undefined,
+      cwdStatePath,
+      {
+        config: configFor("repl", stateDir),
+        render: "__repl_show",
+        budget: bar.rows * 6,
+        blocks: join(stateDir, BLOCKS_FILE),
+      },
+    );
+
+    bar.cwd = readSavedCwd(cwdStatePath, ctx.cwd);
+
+    if (result.output.trim()) {
+      barLine("output", result.output.trimEnd());
+    } else if (result.exitCode) {
+      barLine("note", `exit ${result.exitCode}`);
+    }
+  } catch (error) {
+    barLine("note", error instanceof Error ? error.message : String(error));
+  } finally {
+    bar.busy = false;
+    refreshFooter();
+  }
+}
+
+/** The verbs, which is where attach lives: the answer becomes the message. */
+async function barVerb(verb: string, ctx: ExtensionContext) {
+  if (verb === "clear") {
+    bar.lines = [];
+    barRender();
+    return;
+  }
+
+  if (verb === "panel") {
+    await openNushellPanel?.(ctx);
+    return;
+  }
+
+  if (verb === "send" || verb === "attach") {
+    const answer = bar.lines
+      .filter((line) => line.kind !== "command")
+      .map((line) => line.text)
+      .join("\n")
+      .trim();
+
+    if (answer) {
+      const draft = ctx.ui.getEditorText().trimEnd();
+
+      ctx.ui.setEditorText(draft ? `${draft}\n\n${answer}` : answer);
+    }
+
+    barMode("chat");
+    return;
+  }
+
+  if (verb === "q") {
+    closeBar(ctx);
+    return;
+  }
+
+  if (verb === "chat") {
+    barMode("chat");
+    return;
+  }
+
+  if (verb === "nu") {
+    barMode("nu");
+    return;
+  }
+
+  barLine("note", `no verb :${verb} — try :send, :clear, :q`);
+}
+
+/** The panel, wired in by the extension so a verb can reach it. */
+let openNushellPanel: ((ctx: ExtensionContext) => Promise<void>) | undefined;
+
+/**
+ * Puts the REPL in the prompt: the bar above it, and nu as the reader of the
+ * next line. Called while nu already holds the prompt, it gives the prompt back,
+ * which is what `/repl` as a toggle means.
+ */
+function openBar(ctx: ExtensionContext) {
+  if (bar.open && bar.mode === "nu") {
+    closeBar(ctx);
+    return;
+  }
+
+  barSession = ctx;
+  bar.cwd = readSavedCwd(join(getStateDir(ctx), CWD_STATE_FILE), ctx.cwd);
+
+  if (!bar.open) {
+    bar.open = true;
+    ctx.ui.setWidget(
+      "pi-nu-repl",
+      (tui, theme) => {
+        barRender = () => tui.requestRender();
+        bar.rows = Math.max(
+          3,
+          Math.min(10, Math.round(tui.terminal.rows * 0.2)),
+        );
+
+        return barComponent(bar, {
+          accent: (text) => theme.fg("accent", text),
+          dim: (text) => theme.fg("dim", text),
+          border: (text) => theme.fg("border", text),
+        });
+      },
+      { placement: "aboveEditor" },
+    );
+  }
+
+  barMode("nu");
+}
+
+/** Puts the prompt back the way pi found it. The output stays in the scroll. */
+function closeBar(ctx: ExtensionContext) {
+  bar.open = false;
+  ctx.ui.setWidget("pi-nu-repl", undefined);
+  barMode("chat");
+}
+
+/** A new session starts with pi's own prompt, and an empty bar. */
+export function resetBar() {
+  bar.open = false;
+  bar.mode = "chat";
+  bar.lines = [];
+  bar.busy = false;
+  barSession = undefined;
+  panelFacts = null;
+  refreshFooter();
+}
+
+/**
+ * Draws pi's footer from the session: where you are, then what the turn costs.
+ *
+ * The sums walk every entry, and the footer renders on every frame, so they are
+ * cached on the entry count, the leaf and the model: entries are append-only, so
+ * those three answer whether the numbers moved.
+ */
+function installFooter(pi: ExtensionAPI, ctx: ExtensionContext) {
+  let cached:
+    | {
+        key: string;
+        usage: UsageTotals;
+        cacheHit: number | null;
+        context: FooterFacts["context"];
+      }
+    | undefined;
+
+  const factsOf = (branch: string | null): FooterFacts => {
+    const entries = ctx.sessionManager.getEntries();
+    const model = ctx.model?.id ?? null;
+    const key = `${entries.length}:${ctx.sessionManager.getLeafId()}:${model}`;
+
+    if (cached?.key !== key) {
+      const { usage, cacheHit } = measure(entries);
+      const measured = ctx.getContextUsage();
+
+      cached = {
+        key,
+        usage,
+        cacheHit,
+        context: measured
+          ? { percent: measured.percent, contextWindow: measured.contextWindow }
+          : null,
+      };
+    }
+
+    return {
+      cwd: ctx.sessionManager.getCwd(),
+      home: process.env.HOME,
+      branch,
+      session: ctx.sessionManager.getSessionName() ?? null,
+      usage: cached.usage,
+      cacheHit: cached.cacheHit,
+      context: cached.context,
+      model,
+      thinking: ctx.thinkingLevel ?? null,
+      auto: pi.getSettings()?.compaction?.enabled ?? false,
+      rex: footerRex,
+      repl: footerRepl,
+    };
+  };
+
+  ctx.ui.setFooter((tui, theme, data) => {
+    footerTui = tui;
+
+    return {
+      invalidate: () => {},
+      render: (width: number) =>
+        footerRows(factsOf(data.getGitBranch()), width, (color, text) =>
+          theme.fg(color, text),
+        ),
+    };
+  });
+
+  // The label is not on the first frame, so the chip lands late and repaints.
+  void rexSessionLabel().then((label) => {
+    if (label && label !== footerRex) {
+      footerRex = label;
+      footerTui?.requestRender();
+    }
+  });
+}
+
 export default function nuBashExtension(pi: ExtensionAPI) {
   pi.events.emit("pi-extension-settings:register", {
     name: EXTENSION_NAME,
@@ -1225,9 +1524,13 @@ export default function nuBashExtension(pi: ExtensionAPI) {
           return;
         }
 
-        const result = await pi.exec(NUSHELL_COMMAND, getNuArgs(command), {
-          cwd: ctx.cwd,
-        });
+        const result = await pi.exec(
+          NUSHELL_COMMAND,
+          getNuArgs(command, configFor("agent", getStateDir(ctx))),
+          {
+            cwd: ctx.cwd,
+          },
+        );
         const message = formatToolOutput(
           result.stdout,
           result.stderr,
@@ -1253,12 +1556,15 @@ export default function nuBashExtension(pi: ExtensionAPI) {
     const cwdStatePath = join(getStateDir(ctx), CWD_STATE_FILE);
     const savedCwd = readSavedCwd(cwdStatePath, ctx.cwd);
     const history = await getRecentHistoryCommands(savedCwd).catch(() => []);
-    let footerLeft = `nu ${shortenHome(savedCwd)}`;
-    let footerRight = REPL_HINT;
+    const blocksPath = join(getStateDir(ctx), BLOCKS_FILE);
+    const replConfig = configFor("repl", getStateDir(ctx));
+    // The rail counts blocks, and a count on every frame would read the file on
+    // every frame: the watcher is the only writer.
+    let blockCount = readBlocks(blocksPath).length;
+    let lastStatus: ReplStatus | null = null;
+    let stopWatching: () => void = () => {};
     const draft = (draftArg ?? ctx.ui.getEditorText()).trimEnd();
     const parts: Array<string> = [];
-    const blocksPath = join(getStateDir(ctx), BLOCKS_FILE);
-    let stopWatching: () => void = () => {};
 
     /**
      * Puts the answer under the message the human was typing. A path becomes an
@@ -1317,32 +1623,33 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       }
     };
 
-    // The footer names the REPL while it holds the editor slot, and returns to
-    // the session line when the panel closes. The keys keep to the right, as
-    // they do in pi's own footer.
-    ctx.ui.setFooter((_tui, theme) => ({
-      invalidate: () => {},
-      render: (width: number) => {
-        const right = theme.fg("dim", footerRight);
-        const rightWidth = visibleWidth(right);
-        const room = width - rightWidth - 2;
+    /**
+     * The footer says what the REPL holds while it takes the editor slot, and
+     * returns to the session's own numbers when the panel closes. Same two rows
+     * either way, so opening the panel never moves the floor.
+     */
+    const shareRepl = (status: ReplStatus | null) => {
+      lastStatus = status;
+      panelFacts = {
+        cwd: status?.cwd ?? savedCwd,
+        blocks: blockCount,
+        message: status?.message,
+        keys: replKeys(status),
+      };
+      refreshFooter();
+    };
 
-        if (room < 8) {
-          return [truncateToWidth(right, width, "")];
-        }
-
-        const left = fitFooterLeft(theme.fg("dim", footerLeft), room);
-        const gap = width - visibleWidth(left) - rightWidth;
-
-        return [`${left}${" ".repeat(Math.max(0, gap))}${right}`];
-      },
-    }));
+    shareRepl(null);
 
     try {
       await ctx.ui.custom<null>((tui, theme, _keybindings, done) => {
         const rows = () => replRows(tui.terminal.rows);
 
-        stopWatching = watchBlocks(blocksPath, () => tui.requestRender());
+        stopWatching = watchBlocks(blocksPath, () => {
+          blockCount = readBlocks(blocksPath).length;
+          shareRepl(lastStatus);
+          tui.requestRender();
+        });
 
         return new NuRepl({
           cwd: savedCwd,
@@ -1353,14 +1660,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
           close: () => done(null),
           blocks: () => readBlocks(blocksPath),
           onStatus: (status) => {
-            const left = replFooterLeft(status);
-            const right = replFooterRight(status);
-
-            if (left !== footerLeft || right !== footerRight) {
-              footerLeft = left;
-              footerRight = right;
-              tui.requestRender();
-            }
+            shareRepl(status);
           },
           send: attach,
           run: async (command, signal) => {
@@ -1371,7 +1671,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
               undefined,
               cwdStatePath,
               {
-                config: REPL_CONFIG,
+                config: replConfig,
                 render: "__repl_show",
                 budget: Math.max(1, rows() - 3),
                 blocks: blocksPath,
@@ -1389,7 +1689,8 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       });
     } finally {
       stopWatching();
-      ctx.ui.setFooter(undefined);
+      panelFacts = null;
+      refreshFooter();
     }
 
     const text = draftWith(draft, parts);
@@ -1400,29 +1701,32 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   };
 
   pi.registerShortcut("ctrl+alt+n", {
-    description: "Open a Nushell REPL",
-    handler: openNushellRepl,
+    description: "Take the prompt as a Nushell REPL",
+    handler: openBar,
   });
 
   pi.registerCommand("repl", {
-    description: "Open a Nushell REPL",
-    handler: async (args, ctx) => {
-      await openNushellRepl(ctx, args.trim() || undefined);
+    description: "Take the prompt as a Nushell REPL",
+    handler: async (_args, ctx) => {
+      openBar(ctx);
     },
+  });
+
+  /** The big table view stays one verb away, for a page of output. */
+  pi.registerShortcut("ctrl+alt+o", {
+    description: "Open the Nushell panel",
+    handler: openNushellRepl,
   });
 
   /**
    * A touch keyboard has no `ctrl+alt+n`, so a message can end with `/repl`.
-   * The words before it stay the draft, and nothing is sent: the panel opens on
-   * the message the human was already writing.
+   * The words before it stay the draft, and nothing is sent: the prompt becomes
+   * nu, on the message the human was already writing.
    */
   pi.on("input", async (event, ctx): Promise<InputEventResult | undefined> => {
     const text = event.text ?? "";
-    const call = text.match(/(^|\s)\/repl\s*$/);
 
     if (
-      !call ||
-      call.index === undefined ||
       event.source !== "interactive" ||
       event.streamingBehavior ||
       event.images?.length
@@ -1430,18 +1734,56 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       return;
     }
 
-    await openNushellRepl(ctx, text.slice(0, call.index).trimEnd());
+    const call = text.match(/(^|\s)\/repl\s*$/);
 
-    return { action: "handled" };
+    if (call && call.index !== undefined) {
+      const draft = text.slice(0, call.index).trimEnd();
+
+      openBar(ctx);
+
+      if (draft) {
+        ctx.ui.setEditorText(draft);
+      }
+
+      return { action: "handled" };
+    }
+
+    // The prompt should have kept this line, but a route that skips the editor
+    // (`/repl` in a paste, RPC input) still belongs to nu while nu holds it.
+    if (bar.open && bar.mode === "nu" && text.trim()) {
+      void runBarLine(text.trim());
+      return { action: "handled" };
+    }
+
+    return;
   });
 
   pi.on("session_start", (_, ctx) => {
+    resetBar();
+
     ctx.ui.setEditorComponent(
-      (tui, theme, keybindings) => new NuEditor(tui, theme, keybindings),
+      (tui, theme, keybindings) =>
+        new NuEditor(tui, theme, keybindings, {
+          host: {
+            mode: () => bar.mode,
+            cwd: () => bar.cwd || ctx.cwd,
+            onLine: (line) => void runBarLine(line),
+            onEscape: () => {
+              if (bar.open && bar.mode === "nu") {
+                barMode("chat");
+              }
+            },
+          },
+          border: () => (text) => theme.borderColor(text),
+        }),
     );
 
+    installFooter(pi, ctx);
+
     // Warm the scope so the first refusal already names its neighbours.
-    void scopeOf(ctx.cwd, AGENT_CONFIG).catch(() => []);
+    void Promise.resolve()
+      .then(() => scopeOf(ctx.cwd, configFor("agent", getStateDir(ctx))))
+      .catch(() => []);
   });
 
   pi.registerTool({
@@ -1456,6 +1798,8 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       '`mode: "outline"` reads a path as rows. `mode: "describe"` answers one name, or the whole scope when it is empty.',
       "Prefer structured data: `lines`, `from json`, `to nuon`, `where`, `select` over awk, sed and cut.",
       'Keep a line you will repeat with `keep: "name"`, then call it by that name. The answer shows what it expanded to.',
+      "Every answer is a card: `recall <id>` gives it back as lines, so `recall 7 | first 20` or `recall 7 | where ...` narrows it before the bytes return.",
+      "A long answer comes back cut. Ask for a slice of its card instead of running the line again.",
     ],
     parameters: Type.Object({
       command: Type.String({
@@ -1494,6 +1838,8 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       const journal = new Journal(stateDir);
       const cwdStatePath = join(stateDir, CWD_STATE_FILE);
       const cwd = readSavedCwd(cwdStatePath, ctx.cwd);
+      const config = configFor("agent", stateDir);
+      agentConfigPath = config;
       const mode: ToolMode = params.mode ?? "run";
       const text = (params.command ?? "").trim();
       const id = journal.nextId();
@@ -1507,16 +1853,17 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       }
 
       if (mode === "describe") {
-        return describeCall(journal, { id, text, cwd });
+        return describeCall(journal, { id, text, cwd, config });
       }
 
       if (mode === "check") {
-        return checkCall(journal, { id, text, cwd, dir: stateDir });
+        return checkCall(journal, { id, text, cwd, dir: stateDir, config });
       }
 
       return runCall({
         journal,
         id,
+        config,
         text,
         cwd,
         cwdStatePath,
@@ -1531,13 +1878,17 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   const nuOperations: BashOperations = {
     exec(command, cwd, options) {
       return new Promise((resolve, reject) => {
-        const child = spawn(NUSHELL_COMMAND, getNuArgs(command), {
-          cwd,
-          detached: process.platform !== "win32",
-          env: options.env,
-          stdio: ["ignore", "pipe", "pipe"],
-          windowsHide: true,
-        });
+        const child = spawn(
+          NUSHELL_COMMAND,
+          getNuArgs(command, agentConfigPath ?? AGENT_CONFIG),
+          {
+            cwd,
+            detached: process.platform !== "win32",
+            env: options.env,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+          },
+        );
 
         let timedOut = false;
         const timeoutHandle = options.timeout

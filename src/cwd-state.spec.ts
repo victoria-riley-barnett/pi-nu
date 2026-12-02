@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,7 +91,7 @@ describe("nushell agent calls", () => {
     );
   }
 
-  it("runs the command as written, with the shipped config", async () => {
+  it("runs the command as written, with a config that loads the shipped rules", async () => {
     await run("ls", "/tmp");
 
     const [, args] = lastSpawnCall();
@@ -100,7 +101,12 @@ describe("nushell agent calls", () => {
       `(${command}) | __show | print\ntry { $env.PWD | save --force $env.PI_NU_CWD_STATE } catch { null }`,
     );
     expect(args.slice(0, -2)).toEqual(["--config", args[1]]);
-    expect(args[1]).toMatch(/[/\\]nu[/\\]agent\.nu$/);
+    // The file the call reads is built for it: the person's own config first,
+    // the shipped rules last.
+    expect(args[1]).toMatch(/[/\\]configs[/\\]agent-.+\.nu$/);
+    expect(readFileSync(String(args[1]), "utf-8")).toMatch(
+      /source ".*[/\\]nu[/\\]agent\.nu"\n$/,
+    );
   });
 
   it("hands the PWD state path to the display hook", async () => {
