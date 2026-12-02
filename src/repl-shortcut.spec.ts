@@ -6,9 +6,14 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { KeybindingsManager, TUI } from "@earendil-works/pi-tui";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import nuBashExtension, { draftWith, replRows } from "./index";
+import nuBashExtension, {
+  draftWith,
+  footerReplFacts,
+  replRows,
+  resetBar,
+} from "./index";
 import type { NuRepl } from "./repl";
 
 interface Shortcut {
@@ -28,16 +33,26 @@ type Factory = (
   done: (result: null) => void,
 ) => NuRepl;
 
-function setup(options: { sessionDir?: string } = {}) {
+function setup(options: { sessionDir?: string; hold?: boolean } = {}) {
   const commands = new Map<string, Command>();
   const shortcuts = new Map<string, Shortcut>();
   let factory: Factory | undefined;
   let overlayOptions: unknown;
+  let release: (() => void) | undefined;
   const custom = vi.fn(
     (given: Factory, options?: { overlayOptions?: unknown }) => {
       factory = given;
       overlayOptions = options?.overlayOptions;
-      return Promise.resolve(null);
+
+      // A panel that stays open lets a test read the state it shares while it
+      // holds the editor slot. The default closes at once, as a person would.
+      if (!hold) {
+        return Promise.resolve(null);
+      }
+
+      return new Promise<null>((done) => {
+        release = () => done(null);
+      });
     },
   );
   const handlers = new Map<string, (event: never, ctx: never) => unknown>();
@@ -58,18 +73,21 @@ function setup(options: { sessionDir?: string } = {}) {
 
   nuBashExtension(api);
 
+  const { sessionDir, hold = false } = options;
   const context = {
     cwd: "/tmp/spec-cwd",
     sessionManager: {
-      getSessionDir: () => options.sessionDir ?? "/tmp/spec-session",
+      getSessionDir: () => sessionDir ?? "/tmp/spec-session",
     },
     ui: {
       custom,
       getEditorText: vi.fn(() => ""),
       notify: vi.fn(),
       pasteToEditor: vi.fn(),
+      setEditorComponent: vi.fn(),
       setEditorText: vi.fn(),
       setFooter: vi.fn(),
+      setWidget: vi.fn(),
       setStatus: vi.fn(),
     },
   } as unknown as ExtensionContext;
@@ -81,6 +99,7 @@ function setup(options: { sessionDir?: string } = {}) {
     getFactory: () => factory,
     getOverlayOptions: () => overlayOptions,
     handlers,
+    release: () => release?.(),
     shortcuts,
   };
 }
@@ -91,11 +110,20 @@ const tui = {
 } as unknown as TUI;
 
 describe("nushell REPL shortcut", () => {
-  it("registers a REPL on ctrl+alt+n", () => {
+  // The bar is session state: a test that leaves it open would decide what the
+  // next test's prompt means.
+  beforeEach(() => {
+    resetBar();
+  });
+
+  it("takes the prompt on ctrl+alt+n, and keeps the panel one key further", () => {
     const { shortcuts } = setup();
 
     expect(shortcuts.get("ctrl+alt+n")?.description).toBe(
-      "Open a Nushell REPL",
+      "Take the prompt as a Nushell REPL",
+    );
+    expect(shortcuts.get("ctrl+alt+o")?.description).toBe(
+      "Open the Nushell panel",
     );
   });
 
@@ -109,13 +137,27 @@ describe("nushell REPL shortcut", () => {
   it("registers a repl command for terminals that drop the key", () => {
     const { commands } = setup();
 
-    expect(commands.get("repl")?.description).toBe("Open a Nushell REPL");
+    expect(commands.get("repl")?.description).toBe(
+      "Take the prompt as a Nushell REPL",
+    );
   });
 
-  it("opens the same panel from the command", async () => {
-    const { commands, context, custom, getFactory } = setup();
+  it("gives the prompt to the bar from the command", async () => {
+    const { commands, context } = setup();
 
     await commands.get("repl")?.handler("", context);
+
+    expect(context.ui.setWidget).toHaveBeenCalledWith(
+      "pi-nu-repl",
+      expect.any(Function),
+      { placement: "aboveEditor" },
+    );
+  });
+
+  it("opens the panel from its own key", async () => {
+    const { context, custom, getFactory, shortcuts } = setup();
+
+    await shortcuts.get("ctrl+alt+o")?.handler(context);
 
     expect(custom).toHaveBeenCalledTimes(1);
     expect(
@@ -128,28 +170,15 @@ describe("nushell REPL shortcut", () => {
     ).toMatch(/^─+$/);
   });
 
-  it("takes the editor slot and names the directory in the footer", async () => {
-    const { context, custom, getOverlayOptions, shortcuts } = setup();
+  it("names the directory in the footer when the bar holds the prompt", async () => {
+    const { context, shortcuts } = setup();
 
     await shortcuts.get("ctrl+alt+n")?.handler(context);
 
-    expect(custom).toHaveBeenCalledTimes(1);
-    expect(getOverlayOptions()).toBeUndefined();
+    const facts = footerReplFacts();
 
-    const footerFactory = vi.mocked(context.ui.setFooter).mock.calls[0]?.[0];
-
-    if (!footerFactory) {
-      throw new Error("the REPL did not set a footer");
-    }
-
-    const footer = footerFactory(
-      tui,
-      { fg: (_color: string, text: string) => text } as never,
-      {} as never,
-    );
-
-    expect(footer.render(100)[0]).toContain("/tmp/spec-cwd");
-    expect(footer.render(100)[0]).toContain("enter run");
+    expect(facts?.cwd).toBe("/tmp/spec-cwd");
+    expect(facts?.keys).toContain("enter run");
   });
 
   it("keeps the message the human was typing, then adds each send under it", () => {
@@ -165,7 +194,7 @@ describe("nushell REPL shortcut", () => {
 
     vi.mocked(context.ui.getEditorText).mockReturnValue("why is index.ts big?");
 
-    await shortcuts.get("ctrl+alt+n")?.handler(context);
+    await shortcuts.get("ctrl+alt+o")?.handler(context);
 
     expect(context.ui.getEditorText).toHaveBeenCalled();
     expect(context.ui.setEditorText).toHaveBeenCalledWith(
@@ -173,8 +202,8 @@ describe("nushell REPL shortcut", () => {
     );
   });
 
-  it("opens the panel from a typed /repl, with the words before it as the draft", async () => {
-    const { context, custom, handlers } = setup();
+  it("gives the prompt to the bar from a typed /repl, with the words before it as the draft", async () => {
+    const { context, handlers } = setup();
     const input = handlers.get("input") as (
       event: {
         type: "input";
@@ -194,7 +223,11 @@ describe("nushell REPL shortcut", () => {
     );
 
     expect(result).toEqual({ action: "handled" });
-    expect(custom).toHaveBeenCalledTimes(1);
+    expect(context.ui.setWidget).toHaveBeenCalledWith(
+      "pi-nu-repl",
+      expect.any(Function),
+      { placement: "aboveEditor" },
+    );
     expect(context.ui.setEditorText).toHaveBeenCalledWith(
       "why is index.ts so big?",
     );
@@ -221,33 +254,25 @@ describe("nushell REPL shortcut", () => {
     const where = await mkdtemp(join(tmpdir(), "nu-one-where-"));
     await writeFile(join(sessionDir, "nu-cwd"), where);
 
-    const { context, shortcuts } = setup({ sessionDir });
+    const { context, release, shortcuts } = setup({ sessionDir, hold: true });
 
-    await shortcuts.get("ctrl+alt+n")?.handler(context);
+    const opening = shortcuts.get("ctrl+alt+o")?.handler(context);
+    await vi.waitFor(() => expect(footerReplFacts()).not.toBeNull());
 
-    const footerFactory = vi.mocked(context.ui.setFooter).mock.calls[0]?.[0];
+    expect(footerReplFacts()?.cwd).toBe(where);
 
-    if (!footerFactory) {
-      throw new Error("the REPL did not set a footer");
-    }
-
-    const footer = footerFactory(
-      tui,
-      { fg: (_color: string, text: string) => text } as never,
-      {} as never,
-    );
-
-    expect(footer.render(200)[0]).toContain(where);
+    release();
+    await opening;
 
     await rm(sessionDir, { recursive: true, force: true });
     await rm(where, { recursive: true, force: true });
   });
 
-  it("restores the footer on escape", async () => {
+  it("gives the footer back to the session on escape", async () => {
     const { context, getFactory, shortcuts } = setup();
     const done = vi.fn();
 
-    await shortcuts.get("ctrl+alt+n")?.handler(context);
+    await shortcuts.get("ctrl+alt+o")?.handler(context);
 
     const repl = getFactory()?.(
       tui,
@@ -258,6 +283,6 @@ describe("nushell REPL shortcut", () => {
     repl?.handleInput("\x1b");
 
     expect(done).toHaveBeenCalledWith(null);
-    expect(context.ui.setFooter).toHaveBeenLastCalledWith(undefined);
+    expect(footerReplFacts()).toBeNull();
   });
 });
