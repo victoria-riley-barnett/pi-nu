@@ -148,9 +148,16 @@ describe("nushell agent calls", () => {
       fileURLToPath(new URL("../nu/agent.nu", import.meta.url)),
       "utf-8",
     );
+    // The rules both shells share sit in one file, so the saved directory is
+    // there and the agent's config reaches it by sourcing it.
+    const shared = await readFile(
+      fileURLToPath(new URL("../nu/common.nu", import.meta.url)),
+      "utf-8",
+    );
 
     expect(config).toContain("$env.config.hooks.display_output");
-    expect(config).toContain("PI_NU_CWD_STATE");
+    expect(config).toContain("source $common");
     expect(config).toContain('$env.config.table.mode = "none"');
+    expect(shared).toContain("PI_NU_CWD_STATE");
   });
 });
