@@ -8,6 +8,7 @@ import {
   bashismHints,
   DEFAULT_TIMEOUT_SECONDS,
   exitProblem,
+  getStateDir,
   repairOf,
   truncateBashToolOutput,
   withdrawBuiltinShells,
@@ -31,6 +32,41 @@ describe("withdrawBuiltinShells", () => {
     withdrawBuiltinShells(pi as never);
 
     expect(setActiveTools).toHaveBeenCalledWith(["read", "edit", "nu"]);
+  });
+});
+
+describe("getStateDir", () => {
+  const made: Array<string> = [];
+
+  afterEach(async () => {
+    for (const dir of made.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  function state(cwd: string, sessionDir: string) {
+    const dir = getStateDir({
+      cwd,
+      sessionManager: { getSessionDir: () => sessionDir },
+    } as never);
+
+    if (!sessionDir) {
+      made.push(dir);
+    }
+
+    return dir;
+  }
+
+  it("answers the session's own directory when it has one", () => {
+    expect(state("/tmp/one", "/state/here")).toBe("/state/here");
+  });
+
+  it("keeps one folder's saved `cd` away from another folder's run", () => {
+    const one = state("/tmp/one", "");
+    const two = state("/tmp/two", "");
+
+    expect(one).not.toBe(two);
+    expect(one).toContain("pi-nu-");
   });
 });
 

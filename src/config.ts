@@ -60,8 +60,8 @@ export function userConfig() {
   return path;
 }
 
-/** A short name for one user config, so two of them never share a file. */
-function digest(text: string) {
+/// A short name for a path, so two folders never share a temporary state dir.
+export function digest(text: string) {
   let hash = 5381;
 
   for (const code of text) {

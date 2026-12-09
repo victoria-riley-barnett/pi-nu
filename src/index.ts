@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import {
   type FSWatcher,
+  mkdirSync,
   readFileSync,
   statSync,
   watch,
@@ -44,7 +45,7 @@ import {
 import { BLOCKS_ENV, BLOCKS_FILE, type Block, readBlocks } from "./blocks";
 import { checkLine, formatCheck } from "./check";
 import { type CommandCompletionItem, getCommandSuggestions } from "./command";
-import { AGENT_CONFIG, configFor } from "./config";
+import { AGENT_CONFIG, configFor, digest } from "./config";
 import { capCard, keepBothEnds } from "./cut";
 import {
   type FooterFacts,
@@ -678,16 +679,35 @@ function readSavedCwd(statePath: string, fallback: string) {
   return fallback;
 }
 
+/** One temporary state dir per starting folder, so the mkdir runs once. */
+const temporary = new Map<string, string>();
+
 /**
  * Where the state files live. `pi --no-session` reports no usable session
- * directory, so fall back to a temporary one.
+ * directory, so fall back to a temporary one named after the folder the run
+ * started in. A saved `cd` belongs to that folder: a shared temporary dir would
+ * hand one run's directory to the next one, whatever folder it started in.
  */
-function getStateDir(ctx: ExtensionContext) {
+export function getStateDir(ctx: ExtensionContext) {
   const dir = ctx.sessionManager.getSessionDir();
 
   // `pi --no-session` reports an empty directory, and a join from it would
   // write to the filesystem root.
-  return dir && dir !== "/" ? dir : tmpdir();
+  if (dir && dir !== "/") {
+    return dir;
+  }
+
+  const known = temporary.get(ctx.cwd);
+
+  if (known) {
+    return known;
+  }
+
+  const path = join(tmpdir(), `pi-nu-${digest(ctx.cwd)}`);
+  mkdirSync(path, { recursive: true });
+  temporary.set(ctx.cwd, path);
+
+  return path;
 }
 
 /**
