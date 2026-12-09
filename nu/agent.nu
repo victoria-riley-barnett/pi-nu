@@ -6,6 +6,18 @@ $env.config.table.mode = "none"
 $env.config.footer_mode = "never"
 $env.config.show_banner = false
 
+# The bytes a lone hex literal stands for, or null. `first` slices an external's
+# byte stream into bytes, and `to nuon` writes those bytes as `0x[…]`.
+def __hex_bytes [text: string] {
+    let body = ($text | str trim | str replace --regex '^0x\[' '' | str replace --regex '\]$' '')
+
+    if $body =~ '^[0-9A-Fa-f]{2}( ?[0-9A-Fa-f]{2})*$' {
+        $body | str replace --all ' ' '' | decode hex
+    } else {
+        null
+    }
+}
+
 # Renders one value as text or NUON. The display hook uses it for the last value
 # of a single-statement call, and the tool calls it once per statement.
 # A long list renders as one row per line, so the line budget can cut it: a
@@ -17,8 +29,19 @@ def __show [] {
 
     if $t == "nothing" {
         null
+    } else if ($t | str starts-with "binary") or $t == "byte stream" {
+        # nu would print `0x[...]`, which is honest and useless. Decoded lossily, a screenshot, a lock file or a
+        # grep over a mixed tree still answers; the count says how much of it was not text.
+        let b = (try { $x | into binary } catch { $x })
+        $"($b | decode utf-8)(char nl)[($b | bytes length) bytes were not text]"
     } else if ($t | str starts-with "string") {
-        $"($x)"
+        let bytes = (__hex_bytes $x)
+
+        if $bytes == null {
+            $"($x)"
+        } else {
+            $"($bytes | decode utf-8)(char nl)[($bytes | bytes length) bytes of hex, read as text]"
+        }
     } else if ($t | str starts-with "list<string") {
         $x | str join (char nl)
     } else if ($t | str starts-with "list<") or ($t | str starts-with "table<") {

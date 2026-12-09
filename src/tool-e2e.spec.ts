@@ -35,7 +35,7 @@ describe("nushell tool calls", () => {
 
     nuBashExtension(api);
     sessionDir = await mkdtemp(join(tmpdir(), "nu-tool-spec-"));
-    tool = tools.get("bash") as RegisteredTool;
+    tool = tools.get("nu") as RegisteredTool;
   });
 
   afterEach(async () => {
@@ -115,6 +115,12 @@ describe("nushell tool calls", () => {
 
     const counted = await run(`recall ${id} | where $it == "8000" | length`);
     expect(answerOf(counted).trim()).toBe("1");
+  }, 30_000);
+
+  it("reads bytes that `to nuon` wrote as hex back as text", async () => {
+    const result = await run("^printf 'ab\\ncd' | first 2 | to nuon");
+
+    expect(answerOf(result)).toBe("ab\n[2 bytes of hex, read as text]");
   }, 30_000);
 
   it("answers a card that is not there with a value", async () => {
@@ -209,6 +215,43 @@ describe("nushell tool calls", () => {
     expect(result.isError).toBe(false);
     expect(answerOf(result)).toContain("(problem unbound");
     expect(answerOf(result)).toContain("open");
+  }, 30_000);
+
+  it("answers a name with its signature, an example, and the page to read next", async () => {
+    const result = await run("sort-by", { mode: "describe" });
+    const answer = answerOf(result);
+
+    expect(answer).toContain("(sig ");
+    expect(answer).toContain("sort-by");
+    expect(answer).toContain("[-r|--reverse]");
+    expect(answer).toContain("(case ");
+    expect(answer).toContain('(see "help sort-by")');
+  }, 30_000);
+
+  it("answers a program that is not in the scope by where it sits", async () => {
+    const result = await run("nu", { mode: "describe" });
+    const answer = answerOf(result);
+
+    expect(answer).toContain("(external nu (at ");
+    expect(answer).toContain('(ask "nu --help")');
+  }, 60_000);
+
+  it("answers a word with the names that mention it", async () => {
+    const result = await run("closure", { mode: "describe" });
+    const answer = answerOf(result);
+
+    expect(answer).toContain('(describe "closure")');
+    expect(answer).toContain("(here ");
+  }, 30_000);
+
+  it("answers a usage error with the signature to write next", async () => {
+    const result = await run("ls | sort a b");
+    const answer = answerOf(result);
+
+    expect(result.isError).toBe(true);
+    expect(answer).toContain("(problem nu");
+    expect(answer).toContain("| sort ");
+    expect(answer).toContain("--reverse");
   }, 30_000);
 
   it("reads a folder as rows a person recognizes", async () => {

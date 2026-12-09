@@ -43,7 +43,80 @@ describe("a refusal as a value", () => {
     expect(text).toContain('(lines "2000/9000")');
   });
 
+  it("says what nu refused, what would have worked, and where", () => {
+    const text = formatProblem({
+      kind: "nu",
+      thing: "nu cannot add an int and a string",
+      wanted: "1 + 1",
+      at: "1:15",
+    });
+
+    expect(text).toBe(
+      [
+        "(problem nu",
+        '  (thing "nu cannot add an int and a string")',
+        '  (wanted "1 + 1")',
+        '  (at "1:15")',
+        ")",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the check shape when only a thing is known", () => {
+    const text = formatProblem({
+      kind: "nu",
+      thing: "unexpected end of input",
+    });
+
+    expect(text).toBe(
+      ["(problem nu", '  (thing "unexpected end of input")', ")"].join("\n"),
+    );
+  });
+
   it("is quiet when there is no neighbour worth naming", () => {
     expect(nearLine({ kind: "exit", code: 1 })).toBe("");
+    expect(nearLine({ kind: "nu", thing: "no" })).toBe("");
+  });
+
+  it("names how to read a code that came with no output", () => {
+    // A failed `rg` or `cd` printed nothing, so the recorded answer was
+    // `(problem exit (code 1))` and nothing more.
+    const text = formatProblem({
+      kind: "exit",
+      code: 1,
+      wanted:
+        "`^cmd | complete` gives the exit code as a value; `ignore` drops it.",
+    });
+
+    expect(text).toBe(
+      [
+        "(problem exit",
+        "  (code 1)",
+        '  (wanted "`^cmd | complete` gives the exit code as a value; `ignore` drops it.")',
+        ")",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps the code alone when no wanted was named", () => {
+    expect(formatProblem({ kind: "exit", code: 2 })).toBe(
+      ["(problem exit", "  (code 2)", ")"].join("\n"),
+    );
+  });
+
+  it("drops a field the run left without a string", () => {
+    // Recorded answer to `nu /Users/v/corpus-triage/triage.nu`:
+    //   (problem nu
+    //     (thing undefined)
+    //     (at "8:15")
+    //   )
+    const text = formatProblem({
+      kind: "nu",
+      thing: undefined as unknown as string,
+      at: "8:15",
+    });
+
+    expect(text).toBe(["(problem nu", '  (at "8:15")', ")"].join("\n"));
+    expect(text).not.toContain("undefined");
   });
 });

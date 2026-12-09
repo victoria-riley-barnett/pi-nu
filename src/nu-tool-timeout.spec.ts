@@ -26,8 +26,8 @@ const timeoutCases = Array.from(
   (_, increment) => (increment + 1) * 100,
 );
 
-describe("bash tool timeout", () => {
-  let bashTool: RegisteredTool | undefined;
+describe("nu tool timeout", () => {
+  let nuTool: RegisteredTool | undefined;
   let nushellChild: FakeChildProcess;
 
   beforeEach(() => {
@@ -46,7 +46,7 @@ describe("bash tool timeout", () => {
       on: vi.fn(),
     } as unknown as ExtensionAPI;
     nuBashExtension(api);
-    bashTool = registeredTools.get("bash");
+    nuTool = registeredTools.get("nu");
 
     vi.mocked(spawn).mockImplementation((command: string) => {
       const child = new FakeChildProcess();
@@ -65,7 +65,7 @@ describe("bash tool timeout", () => {
   it.each(timeoutCases)(
     "aborts the nushell process once the %i ms timeout elapses",
     async (timeoutMs) => {
-      const tool = bashTool;
+      const tool = nuTool;
 
       if (!tool) {
         throw new Error("bash tool was not registered");

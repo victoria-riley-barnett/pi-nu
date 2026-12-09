@@ -1,48 +1,70 @@
 /**
  * A refusal as a value, in vau's `(problem kind ...)` shape. A call that could
- * not mean anything answers with one of these, and nothing throws. The model
- * reads the kind, the field it needs, and the line to write next.
+ * not mean anything answers with one of these, and nothing throws. `kind` names
+ * the source of the refusal: the interpreter, a program, or this tool.
  */
 export type Problem =
   | { kind: "bashism"; hint: string; line: string }
-  | { kind: "parse"; message: string; line: number }
+  | { kind: "nu"; thing: string; wanted?: string; at?: string }
   | { kind: "unbound"; name: string; near: readonly string[] }
   | { kind: "missing"; path: string }
   | { kind: "usage"; message: string }
   | { kind: "timeout"; seconds: number }
   | { kind: "truncated"; path: string; lines: string; bytes: string }
-  | { kind: "exit"; code: number };
+  | { kind: "exit"; code: number; wanted?: string };
 
-function quote(text: string) {
-  return JSON.stringify(text);
+/**
+ * A quoted string. `JSON.stringify` answers undefined for a value the run never
+ * gave, and a template would write the word `undefined`; null keeps the field
+ * out of the answer instead.
+ */
+function quote(text: unknown) {
+  return typeof text === "string" ? JSON.stringify(text) : null;
+}
+
+/** One `(name "value")` field, or nothing when there is no string to name. */
+function field(name: string, value: unknown) {
+  const text = quote(value);
+
+  return text === null ? "" : `(${name} ${text})`;
 }
 
 function words(values: readonly string[]) {
-  return values.map(quote).join(" ");
+  return values.map((value) => quote(value) ?? "").join(" ");
 }
 
 function fields(problem: Problem): Array<string> {
+  return namedFields(problem).filter((field) => field !== "");
+}
+
+/** Every field the kind carries, in the order the model reads them. */
+function namedFields(problem: Problem): Array<string> {
   switch (problem.kind) {
     case "bashism":
-      return [`(hint ${quote(problem.hint)})`, `(line ${quote(problem.line)})`];
-    case "parse":
-      return [`(line ${problem.line})`, `(say ${quote(problem.message)})`];
+      return [field("hint", problem.hint), field("line", problem.line)];
+    case "nu":
+      return [
+        field("thing", problem.thing),
+        field("wanted", problem.wanted),
+        field("at", problem.at),
+      ];
     case "unbound":
-      return [`(name ${quote(problem.name)})`, `(near ${words(problem.near)})`];
+      return [field("name", problem.name), `(near ${words(problem.near)})`];
     case "missing":
-      return [`(path ${quote(problem.path)})`];
+      return [field("path", problem.path)];
     case "usage":
-      return [`(say ${quote(problem.message)})`];
+      return [field("say", problem.message)];
     case "timeout":
       return [`(seconds ${problem.seconds})`];
     case "truncated":
       return [
-        `(path ${quote(problem.path)})`,
-        `(lines ${quote(problem.lines)})`,
-        `(bytes ${quote(problem.bytes)})`,
+        field("path", problem.path),
+        field("lines", problem.lines),
+        field("bytes", problem.bytes),
       ];
     case "exit":
-      return [`(code ${problem.code})`];
+      // `wanted` names how to read the code when the line printed nothing.
+      return [`(code ${problem.code})`, field("wanted", problem.wanted)];
   }
 }
 

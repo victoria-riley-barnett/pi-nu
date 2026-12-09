@@ -18,12 +18,35 @@ export const SCOPE_SCRIPT = `[(scope commands | each {|c| {name: $c.name, kind: 
 | sort-by name
 | to json --raw`;
 
-/** One name, asked of the scope that holds it. */
+/**
+ * One name, asked of every shape that can hold it: a command with its
+ * signatures and examples, an alias, a variable, or a program on `PATH`. The
+ * answer is the scope's own words, so a describe call never runs the program it
+ * names.
+ */
 export const DESCRIBE_SCRIPT = `let n = $env.PI_NU_NAME
-let command = (scope commands | where name == $n | select name category description | first 3)
-let alias = (scope aliases | where name == $n | select name usage | first 3)
-let variable = (scope variables | where name == $n | select name type | first 3)
-{command: $command, alias: $alias, variable: $variable} | to json --raw`;
+let command = (scope commands | where name == $n | first 1 | each {|c|
+  {name: $c.name category: $c.category description: $c.description
+   signatures: ($c.signatures | transpose shape table | first 2 | each {|s|
+     {shape: $s.shape
+      params: ($s.table | where {|row| ($row.parameter_name != null) or ($row.parameter_type == "output") }
+        | select parameter_name parameter_type syntax_shape short_flag is_optional)}})
+   examples: ($c.examples | first 1 | select example)}
+})
+let alias = (scope aliases | where name == $n | first 3 | select name usage)
+let variable = (scope variables | where name == $n | first 3 | select name type)
+{command: $command alias: $alias variable: $variable external: (which $n | first 1)} | to json --raw`;
+
+/**
+ * A word, asked of the same scope: the names whose own description mentions it.
+ * A reader who does not know the name of a thing can still find it.
+ */
+export const SEARCH_SCRIPT = `let w = $env.PI_NU_WORD
+{command: (scope commands
+   | where {|c| ($c.name | str contains --ignore-case $w) or (($c.description | default "") | str contains --ignore-case $w) }
+   | select name category description
+   | first 8)
+ external: (which $w | first 1)} | to json --raw`;
 
 function runNu(script: string, config: string, cwd: string, env = {}) {
   return new Promise<{ output: string; exitCode: number }>((resolve) => {
@@ -75,12 +98,47 @@ function distance(left: string, right: string) {
   return previous[cols - 1] ?? 0;
 }
 
+/**
+ * pi's line words and the nu command each one does the work of. The line and
+ * the shell are two languages: a person who writes `ls | markdown` means
+ * `to md`, and a `near` list of unrelated names says nothing to them.
+ */
+export const LINE_WORDS: Record<string, string> = {
+  count: "length",
+  group: "group-by",
+  markdown: "to md",
+  show: "to nuon",
+  text: "to text",
+};
+
+/**
+ * The nu name for a pi line word, or null when the word is not the line's.
+ * `outline` is pi's own mode rather than a command, so the mode is the answer.
+ */
+export function lineWordCommand(name: string): string | null {
+  const word = name.toLowerCase();
+
+  if (word === "outline") {
+    return "outline";
+  }
+
+  return LINE_WORDS[word] ?? null;
+}
+
 /** The names a wrong name is probably reaching for: near enough to copy. */
 export function nearestNames(
   name: string,
   names: readonly string[],
   limit = 3,
 ) {
+  const lineWord = lineWordCommand(name);
+
+  // A line word is not a misspelling, so the answer is the one command and
+  // not a neighbour that shares two letters with it.
+  if (lineWord !== null) {
+    return [lineWord];
+  }
+
   const wanted = name.toLowerCase();
 
   return names
@@ -101,13 +159,27 @@ export function nearestNames(
 }
 
 /**
+ * The entries a warm cache already holds, or null. The cache is the API: a
+ * caller that needs names reads this one, and never asks nu again.
+ */
+export function cachedScope(cwd: string): Array<ScopeEntry> | null {
+  const hit = cache.get(cwd);
+
+  if (!hit || Date.now() - hit.at >= CACHE_MS) {
+    return null;
+  }
+
+  return hit.entries;
+}
+
+/**
  * The scope is state, not configuration: it changes with cwd, with a sourced
  * file, and with a `use`. A short cache keeps a burst of calls to one boot.
  */
 export async function scopeOf(cwd: string, config: string) {
-  const hit = cache.get(cwd);
-  if (hit && Date.now() - hit.at < CACHE_MS) {
-    return hit.entries;
+  const hit = cachedScope(cwd);
+  if (hit) {
+    return hit;
   }
 
   const result = await runNu(SCOPE_SCRIPT, config, cwd);
@@ -128,10 +200,40 @@ export async function scopeOf(cwd: string, config: string) {
   }
 }
 
+/** One parameter as nu declares it: its name, shape, and how it is written. */
+export interface SignatureParam {
+  parameter_name?: string | null;
+  parameter_type?: string | null;
+  syntax_shape?: string | null;
+  short_flag?: string | null;
+  is_optional?: boolean | null;
+}
+
+/** One input shape a command takes, with the parameters that go with it. */
+export interface Signature {
+  shape?: string | null;
+  params?: Array<SignatureParam> | null;
+}
+
+export interface CommandEntry {
+  name?: string | null;
+  category?: string | null;
+  description?: string | null;
+  signatures?: Array<Signature> | null;
+  examples?: Array<{ example?: string | null }> | null;
+}
+
+export interface ExternalEntry {
+  command?: string | null;
+  path?: string | null;
+  type?: string | null;
+}
+
 export interface Description {
-  command: Array<Record<string, unknown>>;
+  command: Array<CommandEntry>;
   alias: Array<Record<string, unknown>>;
   variable: Array<Record<string, unknown>>;
+  external?: Array<ExternalEntry> | null;
 }
 
 /** One name as the scope answers it: what it is, where it sits, how to call it. */
@@ -151,17 +253,132 @@ export async function describeName(name: string, cwd: string, config: string) {
   }
 }
 
+/** Whether the scope answered anything at all for that name. */
+export function describedAnything(described: Description | null) {
+  return (
+    described !== null &&
+    (described.command.length > 0 ||
+      described.alias.length > 0 ||
+      described.variable.length > 0 ||
+      // `which` answers a built-in with no path; only a program is a program.
+      (described.external ?? []).some((entry) => pathOf(entry) !== ""))
+  );
+}
+
+/** A program's own path, or "" when `which` named no file. */
+function pathOf(external: ExternalEntry) {
+  return String(external.path ?? "");
+}
+
+/** A switch, as it is written: `[-r|--reverse]`, `[--name]`, or `[-n]`. */
+function flagOf(param: SignatureParam) {
+  const name = param.parameter_name ?? "";
+  const short = param.short_flag ?? "";
+  const long = name === "" ? "" : `--${name}`;
+  const words = [short === "" ? "" : `-${short}`, long]
+    .filter((word) => word !== "")
+    .join("|");
+
+  return words === "" ? "" : `[${words}]`;
+}
+
+/** One parameter as the line writes it: `...comparator`, `[<file>]`, `[-r|--reverse]`. */
+export function paramOf(param: SignatureParam) {
+  const type = param.parameter_type ?? "";
+
+  if (type === "switch") {
+    return flagOf(param);
+  }
+
+  // The output row carries the command's result type, not an argument.
+  if (type === "output") {
+    return "";
+  }
+
+  const name = param.parameter_name ?? "";
+  const rest = type === "rest" || type.startsWith("oneof<");
+  const word = name === "" ? "rest" : name;
+
+  // A rest parameter already stands for "any number", so it takes no brackets.
+  if (rest) {
+    return `...${word}`;
+  }
+
+  return param.is_optional === false ? `<${word}>` : `[<${word}>]`;
+}
+
+/**
+ * One signature as the line to write next: the input shape, the result shape,
+ * the name, and every parameter with its flag. This is the fact a reader
+ * without the command in memory needs, taken from the command itself.
+ */
+export function sigOf(command: CommandEntry, signature: Signature) {
+  const params = (signature.params ?? [])
+    .map(paramOf)
+    .filter((part) => part !== "");
+  const output = (signature.params ?? []).find(
+    (param) => param.parameter_type === "output",
+  )?.syntax_shape;
+  const input = String(signature.shape ?? "");
+  const head = output ? `${input} -> ${output}` : input;
+  const shown = params.slice(0, 10).join(" ");
+  const more = params.length > 10 ? " …" : "";
+  const call = [String(command.name ?? ""), shown]
+    .filter((word) => word !== "")
+    .join(" ");
+
+  return [head, "|", call]
+    .filter((word) => word !== "")
+    .join(" ")
+    .concat(more);
+}
+
+/** The signature a name is called by, or null: what a usage error should quote. */
+const sigCache = new Map<string, string>();
+
+export async function usageLine(name: string, cwd: string, config: string) {
+  const hit = sigCache.get(name);
+
+  if (hit !== undefined) {
+    return hit;
+  }
+
+  const described = await describeName(name, cwd, config);
+  const command = described?.command[0];
+  const signature = command?.signatures?.[0];
+  const line = command && signature ? sigOf(command, signature) : null;
+
+  if (line !== null) {
+    sigCache.set(name, line);
+  }
+
+  return line;
+}
+
 export function formatDescription(name: string, described: Description) {
   const lines = [`(name ${JSON.stringify(name)})`];
 
   for (const command of described.command) {
+    const call = command.name ?? name;
     lines.push(
-      `(command ${[command.name, command.category].map((value) => String(value ?? "")).join(" ")})`,
+      `(command ${[call, command.category].map((value) => String(value ?? "")).join(" ")})`,
     );
 
     if (command.description) {
       lines.push(`  (say ${JSON.stringify(String(command.description))})`);
     }
+
+    for (const signature of command.signatures ?? []) {
+      lines.push(`  (sig ${sigOf(command, signature)})`);
+    }
+
+    for (const example of command.examples ?? []) {
+      if (example.example) {
+        lines.push(`  (case ${JSON.stringify(String(example.example))})`);
+      }
+    }
+
+    lines.push(`  (see ${JSON.stringify(`help ${call}`)})`);
   }
 
   for (const alias of described.alias) {
@@ -175,6 +392,64 @@ export function formatDescription(name: string, described: Description) {
   for (const variable of described.variable) {
     lines.push(
       `(variable ${String(variable.name ?? name)} ${String(variable.type ?? "")})`,
+    );
+  }
+
+  for (const external of described.external ?? []) {
+    const path = pathOf(external);
+
+    if (path === "") {
+      continue;
+    }
+
+    const call = String(external.command ?? name);
+    lines.push(
+      `(external ${call} (at ${JSON.stringify(path)}) (ask ${JSON.stringify(`${call} --help`)}))`,
+    );
+  }
+
+  return lines.join("\n");
+}
+
+/** A word as the scope answers it: names that mention it, and a program that is called it. */
+export async function searchName(word: string, cwd: string, config: string) {
+  const result = await runNu(SEARCH_SCRIPT, config, cwd, { PI_NU_WORD: word });
+
+  if (result.exitCode !== 0) {
+    return null;
+  }
+
+  try {
+    const found = JSON.parse(result.output) as Description;
+    return describedAnything(found) ? found : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A word the scope does not hold as a name, answered by what mentions it. The
+ * word is quoted, so a reader can tell a search from a name.
+ */
+export function formatSearch(word: string, found: Description) {
+  const lines = [`(describe ${JSON.stringify(word)})`];
+
+  for (const command of found.command) {
+    lines.push(
+      `(here ${String(command.name ?? "")} ${String(command.category ?? "")} ${JSON.stringify(String(command.description ?? ""))})`,
+    );
+  }
+
+  for (const external of found.external ?? []) {
+    const path = pathOf(external);
+
+    if (path === "") {
+      continue;
+    }
+
+    const call = String(external.command ?? word);
+    lines.push(
+      `(external ${call} (at ${JSON.stringify(path)}) (ask ${JSON.stringify(`${call} --help`)}))`,
     );
   }
 

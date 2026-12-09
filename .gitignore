@@ -3,3 +3,4 @@ test-output/
 *.tsbuildinfo
 nu-tool-output_*.txt
 nu-cwd
+.DS_Store

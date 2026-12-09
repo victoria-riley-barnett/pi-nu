@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import type { ScopeEntry } from "./scope";
 import { termOf } from "./statements";
 
 export interface Diagnostic {
@@ -23,6 +24,53 @@ const SAVE = /\bsave\s+(?:--\w+\s+)*([^\s|;]+)/g;
 const WRITES = /\b(rm|mv|cp|mkdir|touch|truncate)\s+([^\s|;]+)/g;
 const PATHISH =
   /(?:^|[\s|;])((?:\.{1,2}\/|~\/|\/)?[\w.-]+(?:\/[\w.-]+)+|[\w-]+\.[a-z]{1,6})(?=$|[\s|;])/gi;
+
+/** A form nu parses before it looks a name up, so it needs no entry. */
+const KEYWORDS = new Set([
+  "let",
+  "mut",
+  "const",
+  "def",
+  "export",
+  "use",
+  "source",
+  "if",
+  "else",
+  "for",
+  "while",
+  "match",
+  "try",
+  "return",
+  "do",
+]);
+
+/** A path a program runs from, not a name the scope holds. */
+function isPathForm(head: string) {
+  return head.startsWith("~") || head.startsWith("/") || head.includes("/");
+}
+
+/**
+ * Whether the first word of a line is a name the scope has. nu turns any bare
+ * word into an external call, so prose and code look alike there; this answers
+ * the part nu cannot, and reads entries already fetched, never a new spawn.
+ */
+export function bound(head: string, entries: readonly ScopeEntry[]): boolean {
+  const word = head.trim().split(/[\s;,]+/)[0] ?? "";
+
+  if (!word) {
+    return false;
+  }
+
+  if (word.startsWith("$") || isPathForm(word)) {
+    return true;
+  }
+
+  if (KEYWORDS.has(word)) {
+    return true;
+  }
+
+  return entries.some((entry) => entry.name === word);
+}
 
 /** The character offset of a span, as `--ide-check` reports it. */
 function lineAt(text: string, offset: number) {

@@ -15,8 +15,9 @@ import {
   type Component,
   type TUI,
   truncateToWidth,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
+
+import type { RowState } from "./journal";
 
 /** The theme and keybindings pi hands an editor, taken from the class itself. */
 type EditorTheme = ConstructorParameters<typeof CustomEditor>[1];
@@ -25,10 +26,23 @@ type EditorKeys = ConstructorParameters<typeof CustomEditor>[2];
 /** Which reader the prompt is talking to. */
 export type PromptMode = "nu" | "chat";
 
-/** A line the bar shows: something run, something returned, something said. */
+/**
+ * A line the bar shows: something run, something returned, something said, or a
+ * journal row drawn as its card.
+ */
 export interface BarLine {
-  kind: "command" | "output" | "note";
+  kind: "command" | "output" | "note" | "row";
   text: string;
+  /** A row's chain of frames, outermost first, drawn dimmed after the text. */
+  scope?: Array<string>;
+  /** A row ran, or waits on a name no frame binds. */
+  state?: RowState;
+  /** A row's answer, first lines only, one bar line each. */
+  digest?: string;
+  /** The exit a row reports when it ran. */
+  exit?: number;
+  /** The unbound head a row waits on. */
+  waits?: string;
 }
 
 /** What the editor asks the extension, and the extension asks back. */
@@ -49,29 +63,17 @@ export interface PromptPaint {
 }
 
 /** The verbs, as the bar's last row. */
-export const BAR_KEYS = "enter run · :send · :clear · esc chat";
+export const BAR_KEYS = "enter run · :send · :clear · esc agent";
 
 /**
- * The top border, which carries the mode: `─ nu ~/dir ───…` while a line runs in
- * nu, `─ chat ───…` while it goes to the agent. Same box, different reader, so
- * the eye learns one place to look.
+ * The top border, a plain rule. The box carries no name: a line is nu where it
+ * stands, and `esc` makes the next line a message.
  */
 export function promptBorder(
   width: number,
-  mode: PromptMode,
-  cwd: string,
   border: (text: string) => string,
 ): string {
-  if (width < 4) {
-    return border("─".repeat(Math.max(0, width)));
-  }
-
-  const label = mode === "nu" ? ` nu ${cwd} ` : " chat ";
-  const head = `${border("─")}${label}`;
-  const headWidth = visibleWidth(head);
-  const tail = border("─".repeat(Math.max(0, width - headWidth)));
-
-  return truncateToWidth(`${head}${tail}`, width, "");
+  return border("─".repeat(Math.max(0, width)));
 }
 
 /**
@@ -84,26 +86,86 @@ export function verbOf(line: string): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
-/** The bar: the last rows the REPL printed, then the verbs. */
+/** A row as a card body: the call and its scope, what became of it, the answer. */
+function rowLines(line: BarLine, width: number, paint: PromptPaint): string[] {
+  const scope = line.scope?.length ? ` · ${line.scope.join(" · ")}` : "";
+  const head = `${paint.accent("❯ ")}${line.text}${paint.dim(scope)}`;
+  const state =
+    line.state === "waits"
+      ? `waits · ${line.waits ?? ""}`
+      : `ran · exit ${line.exit ?? 0}`;
+  const digest = (line.digest ?? "").split("\n").filter((text) => text.trim());
+
+  return [
+    truncateToWidth(head, width, "…"),
+    truncateToWidth(paint.dim(state), width, "…"),
+    ...digest.map((text) => truncateToWidth(text, width, "…")),
+  ];
+}
+
+/** The bar lines one entry takes: one for most, a card body for a row. */
+function linesOf(line: BarLine, width: number, paint: PromptPaint): string[] {
+  if (line.kind === "command") {
+    return [truncateToWidth(`${paint.accent("❯ ")}${line.text}`, width, "…")];
+  }
+
+  if (line.kind === "note") {
+    return [truncateToWidth(paint.dim(line.text), width, "…")];
+  }
+
+  if (line.kind === "output") {
+    return [truncateToWidth(line.text, width, "…")];
+  }
+
+  return rowLines(line, width, paint);
+}
+
+/**
+ * What the bar draws, read on every frame: the lines it holds, the room it has,
+ * and the reader that owns the prompt. The mode is a field of the state, so a
+ * frame follows `esc` and `ctrl+alt+n` instead of the last nu line.
+ */
+export interface BarFrame {
+  lines: readonly BarLine[];
+  rows: number;
+  mode: PromptMode;
+}
+
+/**
+ * The bar: the last lines the REPL printed, then the verbs. A row takes several
+ * lines, so the budget counts lines and not entries: the newest line stays, and
+ * the oldest is the one that goes.
+ *
+ * In chat mode the agent holds the prompt, so the bar draws no rows at all: no
+ * rule, no cards, no verbs. Pi's own editor rows take that space back.
+ */
 export function barRows(
-  lines: readonly BarLine[],
+  frame: BarFrame,
   width: number,
-  rows: number,
   paint: PromptPaint,
 ): string[] {
-  const shown = lines.slice(-Math.max(1, rows));
+  if (frame.mode === "chat") {
+    return [];
+  }
 
-  const painted = shown.map((line) => {
-    if (line.kind === "command") {
-      return truncateToWidth(`${paint.accent("❯ ")}${line.text}`, width, "…");
+  const { lines } = frame;
+  const budget = Math.max(1, frame.rows);
+  const painted: string[] = [];
+
+  for (
+    let index = lines.length - 1;
+    index >= 0 && painted.length < budget;
+    index -= 1
+  ) {
+    const line = lines[index];
+
+    if (!line) {
+      continue;
     }
 
-    if (line.kind === "note") {
-      return truncateToWidth(paint.dim(line.text), width, "…");
-    }
-
-    return truncateToWidth(line.text, width, "…");
-  });
+    const room = budget - painted.length;
+    painted.unshift(...linesOf(line, width, paint).slice(-room));
+  }
 
   const head = paint.border("─".repeat(Math.max(0, width)));
   const keys = truncateToWidth(paint.dim(BAR_KEYS), width, "…");
@@ -111,14 +173,15 @@ export function barRows(
   return [head, ...painted, keys];
 }
 
-/** The bar as pi draws it: rows above the prompt, repainted on every frame. */
-export function barComponent(
-  state: { lines: readonly BarLine[]; rows: number },
-  paint: PromptPaint,
-): Component {
+/**
+ * The bar as pi draws it: rows above the prompt, repainted on every frame. The
+ * frame is read off `state` at render time, so the render path follows the mode
+ * the host holds now, not the one it held when pi built the widget.
+ */
+export function barComponent(state: BarFrame, paint: PromptPaint): Component {
   return {
     invalidate: () => {},
-    render: (width: number) => barRows(state.lines, width, state.rows, paint),
+    render: (width: number) => barRows(state, width, paint),
   };
 }
 
@@ -179,7 +242,7 @@ export class NuPrompt extends CustomEditor {
     super.handleInput(data);
   }
 
-  /** The border names the reader, so the box never lies about where a line goes. */
+  /** The border is a rule over the box; the footer names the directory. */
   protected override renderTopBorder(
     width: number,
     hiddenLineCount: number,
@@ -188,11 +251,6 @@ export class NuPrompt extends CustomEditor {
       return super.renderTopBorder(width, hiddenLineCount);
     }
 
-    return promptBorder(
-      width,
-      this.deps.host.mode(),
-      this.deps.host.cwd(),
-      this.deps.border(),
-    );
+    return promptBorder(width, this.deps.border());
   }
 }

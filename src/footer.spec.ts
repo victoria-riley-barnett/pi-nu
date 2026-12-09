@@ -2,7 +2,6 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 
 import {
-  contextBar,
   type FooterFacts,
   footerRows,
   measure,
@@ -50,19 +49,6 @@ describe("tokens", () => {
   it("drops the zero on a window", () => {
     expect(windowSize(1_000_000)).toBe("1M");
     expect(windowSize(200_000)).toBe("200k");
-  });
-});
-
-describe("contextBar", () => {
-  it("fills a cell per fifth", () => {
-    expect(contextBar(0, plain)).toBe("░░░░░");
-    expect(contextBar(13.1, plain)).toBe("█░░░░");
-    expect(contextBar(50, plain)).toBe("███░░");
-    expect(contextBar(100, plain)).toBe("█████");
-  });
-
-  it("says nothing rather than guess", () => {
-    expect(contextBar(null, plain)).toBe("░░░░░");
   });
 });
 
@@ -140,7 +126,7 @@ describe("footerRows", () => {
     expect(cost).toContain("↑144k ↓58k");
     expect(cost).toContain("cache 99.7%");
     expect(cost).toContain("$0.170");
-    expect(cost).toContain("ctx 13%/1M");
+    expect(cost).toContain("ctx 131k/1M");
     expect(cost).not.toContain("CH");
     expect(cost).not.toContain("R9.5M");
   });
@@ -182,7 +168,7 @@ describe("footerRows", () => {
 
     expect(tight).toContain("99.7%");
     expect(tight).toContain("$0.170");
-    expect(tight).toContain("13%/1M");
+    expect(tight).toContain("131k/1M");
     expect(tight).not.toContain("cache");
     expect(tight).not.toContain("ctx");
   });
@@ -192,7 +178,7 @@ describe("footerRows", () => {
 
     expect(rail).toContain("99.7%");
     expect(rail).toContain("$0.170");
-    expect(rail).toContain("13%/1M");
+    expect(rail).toContain("131k/1M");
   });
 
   it("drops the tokens first, so the cost survives the narrowest pane", () => {
@@ -202,11 +188,11 @@ describe("footerRows", () => {
     expect(rail).toContain("$0.170");
   });
 
-  it("gives up the cost and the cache before the context", () => {
-    const narrow = rows({}, 38).join(" ");
+  it("gives up the cache before the cost or the context", () => {
+    const narrow = rows({}, 44).join(" ");
 
-    expect(narrow).toContain("13%/1M");
-    expect(narrow).not.toContain("$0.170");
+    expect(narrow).toContain("131k/1M");
+    expect(narrow).toContain("$0.170");
     expect(narrow).not.toContain("99.7%");
   });
 
@@ -239,8 +225,8 @@ describe("footerRows", () => {
       mark,
     )[1];
 
-    expect(near).toContain("[error]95%");
-    expect(mid).toContain("[warning]80%");
+    expect(near).toContain("[error]950k/1M");
+    expect(mid).toContain("[warning]800k/1M");
   });
 
   it("paints a cache that holds as good news", () => {

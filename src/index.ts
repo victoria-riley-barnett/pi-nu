@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type {
   AgentToolResult,
   InputEventResult,
@@ -20,6 +20,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   formatSize,
+  getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type {
   AutocompleteItem,
@@ -59,6 +60,7 @@ import {
   parseHistoryCommands,
 } from "./history";
 import {
+  digestOf,
   expandJet,
   Journal,
   type JournalRow,
@@ -66,17 +68,27 @@ import {
   jetNames,
   type ToolMode,
 } from "./journal";
+import {
+  diagnosticOf,
+  diagnosticsOf,
+  type NuDiagnostic,
+} from "./nu-diagnostic";
 import { formatOutline, outlineOf } from "./outline";
 import { formatProblem, nearLine, type Problem } from "./problem";
 import { NuRepl, REPL_HINT, type ReplEntry, type ReplStatus } from "./repl";
+import { DEFAULT_RETENTION, pruneState, RETENTION_SETTINGS } from "./retention";
 import { rexSessionLabel } from "./rex";
 import {
+  describedAnything,
   describeName,
   formatDescription,
   formatScope,
+  formatSearch,
   nearestNames,
   type ScopeEntry,
   scopeOf,
+  searchName,
+  usageLine,
 } from "./scope";
 import { termOf, wrapStatements } from "./statements";
 
@@ -111,6 +123,7 @@ const extensionSettings = [
       "Maximum Nushell output bytes before writing the full output to a file",
     defaultValue: String(DEFAULT_MAX_BYTES),
   },
+  ...RETENTION_SETTINGS,
 ] satisfies SettingDefinition[];
 
 type BashToolUpdate = AgentToolResult<undefined>;
@@ -265,6 +278,29 @@ function killNushellProcessTree(pid?: number) {
  * file a call reads is `configFor`, which puts the person's own config first.
  */
 
+/** The one shell this session declares: nu, never pi's builtin bash. */
+/**
+ * A line that outlives this answers `(problem timeout …)` instead of holding
+ * the turn. A search over the whole disk is the common case, and a person can
+ * still ask for longer on the call.
+ */
+export const DEFAULT_TIMEOUT_SECONDS = 120;
+
+const NU_TOOL = "nu";
+
+/**
+ * pi's builtin shells keep their names. A session that runs nu declares one
+ * shell, so the model reads the language it can use: a person's `!` already
+ * runs the same nu operations, so both sides share one space.
+ */
+export function withdrawBuiltinShells(pi: ExtensionAPI) {
+  const active = pi
+    .getActiveTools()
+    .filter((name) => name !== "bash" && name !== "powershell");
+
+  pi.setActiveTools([...new Set([...active, NU_TOOL])]);
+}
+
 /**
  * Sizes the REPL in proportion to the terminal, near a quarter of the screen.
  * It holds the editor slot, so it grows upward from pi's input line.
@@ -300,37 +336,159 @@ export interface Repair {
   line: string;
 }
 
-function repairBashism(command: string) {
-  return command
-    .replace(/\d*>&\d+/g, "out+err>")
-    .replace(/(^|[\s|;])[12]>\s*/g, "$1err> ")
-    .replace(/&&/g, ";")
-    .replace(/\$\(/g, "(");
+/**
+ * One bash habit, kept together with its fix: a hint alone leaves the model
+ * arguing, and a fix alone leaves it without the reason to try again.
+ *
+ * Nu reads a quoted span as data, so a habit inside one is not a habit and a
+ * fix must not rewrite one: `2>&1` in `^bash -c '...'` is bash's, not ours.
+ */
+interface Habit {
+  hint: string;
+  holds: (command: string) => boolean;
+  fix: (command: string) => string;
 }
+
+/** A double-quoted string, a single-quoted string, or a raw string. */
+function quotedSpan() {
+  return /r#*'[\s\S]*?'#*|'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"/g;
+}
+
+/** The line's code, with every quoted span blanked, so a scan reads no quote. */
+function unquoted(command: string) {
+  return command.replace(quotedSpan(), (span) => " ".repeat(span.length));
+}
+
+/** `change` over the line's code, and never over a quoted span. */
+function rewrite(command: string, change: (code: string) => string) {
+  let out = "";
+  let from = 0;
+
+  for (const span of command.matchAll(quotedSpan())) {
+    const at = span.index ?? 0;
+
+    out += change(command.slice(from, at)) + span[0];
+    from = at + span[0].length;
+  }
+
+  return out + change(command.slice(from));
+}
+
+const HABITS: ReadonlyArray<Habit> = [
+  {
+    hint: "`2>` names a file in Nushell. Send stderr with `err>` and both streams with `out+err>`.",
+    holds: (command) => /(^|[\s|;])\d+>/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code
+          .replace(/\d*>&\d+/g, "out+err>")
+          .replace(/(^|[\s|;])[12]>\s*/g, "$1err> "),
+      ),
+  },
+  {
+    hint: "Nushell joins commands with `;`, not `&&`.",
+    holds: (command) => /(^|[^&])&&/.test(unquoted(command)),
+    fix: (command) => rewrite(command, (code) => code.replace(/&&/g, ";")),
+  },
+  {
+    hint: "Nushell interpolates with `(...)`, not `$(...)`.",
+    holds: (command) => /\$\(/.test(unquoted(command)),
+    fix: (command) => rewrite(command, (code) => code.replace(/\$\(/g, "(")),
+  },
+  {
+    hint: "Nushell keeps the exit code in `$env.LAST_EXIT_CODE`, not `$?`.",
+    holds: (command) => /(?<![_\w])\$\?/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(/(?<![_\w])\$\?/g, "$env.LAST_EXIT_CODE"),
+      ),
+  },
+  {
+    hint: "Nushell has no `echo`. Use `print`.",
+    holds: (command) => /(^|[;|]\s*)echo\b/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) => code.replace(/(^|[;|]\s*)echo\b/g, "$1print")),
+  },
+  {
+    hint: "Nushell's `mkdir` makes each parent already, so it takes no `-p`.",
+    holds: (command) =>
+      /(^|[\s;|])mkdir\s+(-p|--parents)\b/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(/(^|[\s;|])mkdir\s+(-p|--parents)\b/g, "$1mkdir"),
+      ),
+  },
+  {
+    hint: 'Nushell sets an environment variable with `$env.NAME = "value"`, not `export`.',
+    holds: (command) =>
+      /(^|[\s;|])export\s+[A-Za-z_]\w*=/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code
+          .replace(
+            /(^|[\s;|])export\s+([A-Za-z_]\w*)\s*=\s*(\S+)/g,
+            (_match, lead: string, name: string, value: string) =>
+              `${lead}$env.${name} = "${value}"`,
+          )
+          // A quoted value is not in `code`, so the value keeps its own quotes.
+          .replace(
+            /(^|[\s;|])export\s+([A-Za-z_]\w*)\s*=\s*/g,
+            (_match, lead: string, name: string) => `${lead}$env.${name} = `,
+          ),
+      ),
+  },
+  {
+    hint: "Nushell reads part of a string with `str substring A..B`, not `str slice A..B`.",
+    holds: (command) => /\bstr\s+slice\b/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(/\bstr\s+slice\b/g, "str substring"),
+      ),
+  },
+  {
+    hint: "Nushell cuts a string to its first N characters with `str substring 0..N`, not `str truncate N`.",
+    holds: (command) => /\bstr\s+truncate\b/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(/\bstr\s+truncate\s+([^\s;|)]+)/g, "str substring 0..$1"),
+      ),
+  },
+  {
+    hint: "Nushell loops with `for x in $list { ... }`, not `foreach`.",
+    holds: (command) => /(^|[\s;|])foreach\b/.test(unquoted(command)),
+    fix: (command) =>
+      rewrite(command, (code) => code.replace(/(^|[\s;|])foreach\b/g, "$1for")),
+  },
+  {
+    hint: "`sort` orders a whole list. Name a column with `sort-by COLUMN`.",
+    // One bare word is a column: a flag, a pipe and the end of the line are not.
+    // Two words stay nu's own usage error, which names the signature to write.
+    holds: (command) =>
+      /(^|[\s;|])sort\s+[^\s|;-]+(?=[ \t]*(?:$|\n|[|;]))/.test(
+        unquoted(command),
+      ),
+    fix: (command) =>
+      rewrite(command, (code) =>
+        code.replace(
+          /(^|[\s;|])sort\s+(?=[^\s|;-]+[ \t]*(?:$|\n|[|;]))/g,
+          "$1sort-by ",
+        ),
+      ),
+  },
+];
 
 /** The repair for a line with bash habits, or null when there is nothing to fix. */
 export function repairOf(command: string): Repair | null {
-  const hints: Array<string> = [];
+  const held = HABITS.filter((habit) => habit.holds(command));
 
-  if (/(^|[\s|;])\d+>/.test(command)) {
-    hints.push(
-      "`2>` names a file in Nushell. Send stderr with `err>` and both streams with `out+err>`.",
-    );
-  }
-
-  if (/(^|[^&])&&/.test(command)) {
-    hints.push("Nushell joins commands with `;`, not `&&`.");
-  }
-
-  if (/\$\(/.test(command)) {
-    hints.push("Nushell interpolates with `(...)`, not `$(...)`.");
-  }
-
-  if (hints.length === 0) {
+  if (held.length === 0) {
     return null;
   }
 
-  return { hints, line: repairBashism(command) };
+  return {
+    hints: held.map((habit) => habit.hint),
+    line: held.reduce((line, habit) => habit.fix(line), command),
+  };
 }
 
 /** The hints alone, for a caller that only has room for the words. */
@@ -373,6 +531,18 @@ function formatToolOutput(stdout: string, stderr: string, exitCode: number) {
   return `(command exited with code ${exitCode})`;
 }
 
+/**
+ * The answer with nu's one-line warnings removed: each of those answers as a
+ * problem value below, so the same words would otherwise appear twice.
+ */
+function keepValues(output: string) {
+  return output
+    .split("\n")
+    .filter((line) => !/^Warning: .+[.!]\s*:/.test(line))
+    .join("\n")
+    .trim();
+}
+
 /** True when the path names a file, as `send` needs for an attachment. */
 function isFile(path: string) {
   try {
@@ -394,6 +564,38 @@ function getPositiveSetting(
   );
 
   return Number.isFinite(value) && value > 0 ? value : defaultValue;
+}
+
+let prunedState = false;
+
+/**
+ * The agent state directory is shared by every session in the process, so one
+ * start prunes it: dead `.agent` names, reports past the bound, and the older
+ * lines of the rate ledger. A child leaves the work to its parent.
+ */
+function pruneOnce(cwd: string) {
+  if (prunedState || Number(process.env.PI_SUBAGENT_DEPTH ?? 0) > 0) {
+    return;
+  }
+
+  prunedState = true;
+
+  try {
+    pruneState(join(getAgentDir(), "state"), {
+      reports: getPositiveSetting(
+        "keepSubagentReports",
+        DEFAULT_RETENTION.reports,
+        cwd,
+      ),
+      rateLines: getPositiveSetting(
+        "keepRateLines",
+        DEFAULT_RETENTION.rateLines,
+        cwd,
+      ),
+    });
+  } catch {
+    // A state directory that cannot be pruned costs disk, not the session.
+  }
 }
 
 /**
@@ -486,6 +688,17 @@ function getStateDir(ctx: ExtensionContext) {
   // `pi --no-session` reports an empty directory, and a join from it would
   // write to the filesystem root.
   return dir && dir !== "/" ? dir : tmpdir();
+}
+
+/**
+ * The session a card link names: the id pi carries for this session, the one
+ * whose state dir holds `cards/`. So the link and the file agree. A manager that
+ * carries no id is named by the state dir it reports.
+ */
+function sessionId(ctx: ExtensionContext) {
+  const manager: { getSessionId?: () => string } = ctx.sessionManager;
+
+  return manager.getSessionId?.() || basename(getStateDir(ctx));
 }
 
 const BLOCKS_WATCH_MS = 100;
@@ -757,6 +970,14 @@ function reply(options: {
   };
 }
 
+/**
+ * The chain a row runs in, outermost first. A project names its own frames in
+ * the next cut; until then every row runs in one frame.
+ */
+function rowScope() {
+  return ["home"];
+}
+
 /** The journal never costs a call its answer. */
 function record(journal: Journal, row: JournalRow) {
   try {
@@ -823,6 +1044,7 @@ function keepCall(
     name: call.name,
     at: Date.now(),
     by: "agent" as const,
+    scope: rowScope(),
     cwd: call.cwd,
     text: call.text,
     term: termOf(call.text),
@@ -867,11 +1089,15 @@ function outlineCall(
     at: Date.now(),
     by: "agent",
     mode: "outline",
+    scope: rowScope(),
+    chat: journal.chat,
     cwd: call.cwd,
     text: target,
     term: termOf(target),
+    state: "ran",
     exit: 0,
-    bytes: 0,
+    // No card file backs this row, so there is nothing to link.
+    out: null,
   });
 
   try {
@@ -896,6 +1122,46 @@ function outlineCall(
   }
 }
 
+/**
+ * nu's refusal as a problem value. When nu named a usage, the signature answers
+ * instead: it is the line to write next, and the command itself gives it.
+ */
+async function nuProblem(
+  diagnostic: NuDiagnostic,
+  cwd: string,
+  config: string,
+): Promise<Problem> {
+  const wanted = diagnostic.wanted ?? undefined;
+  const named =
+    wanted?.startsWith("Usage: ") === true
+      ? wanted.slice("Usage: ".length).trim()
+      : "";
+  const signature = named === "" ? null : await usageLine(named, cwd, config);
+
+  return {
+    kind: "nu",
+    thing: diagnostic.thing,
+    wanted: signature ?? wanted,
+    at: diagnostic.at ?? undefined,
+  };
+}
+
+/**
+ * A failure with no parseable error, so only the code is left to read. When the
+ * line printed nothing either, the problem names how to read that code: as a
+ * value from `complete`, or not at all with `ignore`.
+ */
+export function exitProblem(code: number, output: string): Problem {
+  return {
+    kind: "exit",
+    code,
+    wanted:
+      output.trim() === ""
+        ? "`^cmd | complete` gives the exit code as a value; `ignore` drops it."
+        : undefined,
+  };
+}
+
 async function describeCall(
   journal: Journal,
   call: { id: number; text: string; cwd: string; config: string },
@@ -910,11 +1176,15 @@ async function describeCall(
       at: Date.now(),
       by: "agent",
       mode: "describe",
+      scope: rowScope(),
+      chat: journal.chat,
       cwd: call.cwd,
       text: target || "scope",
       term: termOf(target || "scope"),
+      state: "ran",
       exit: 0,
-      bytes: 0,
+      // No card file backs this row, so there is nothing to link.
+      out: null,
     });
 
     return reply({
@@ -938,16 +1208,24 @@ async function describeCall(
     body.push(`(jet ${target} (line ${JSON.stringify(jet.text)}))`);
   }
 
-  if (entries.some((entry) => entry.name === target)) {
-    const described = await describeName(target, call.cwd, call.config);
+  // One question, asked of every shape that can hold the name: a command with
+  // its signatures, an alias, a variable, or a program on `PATH`.
+  const described = await describeName(target, call.cwd, call.config);
 
-    if (described) {
-      body.push(formatDescription(target, described));
-    }
+  if (described !== null && describedAnything(described)) {
+    body.push(formatDescription(target, described));
   }
 
   if (body.length > 0) {
     return answer(body);
+  }
+
+  // The word is not a name. Answer what mentions it, so a reader who does not
+  // know the name of a thing can still reach the thing.
+  const found = await searchName(target, call.cwd, call.config);
+
+  if (found !== null) {
+    return answer([formatSearch(target, found)]);
   }
 
   const problem: Problem = {
@@ -993,9 +1271,9 @@ async function checkCall(
   if (first) {
     body.push(
       formatProblem({
-        kind: "parse",
-        line: first.line,
-        message: first.message,
+        kind: "nu",
+        thing: first.message,
+        at: String(first.line),
       }),
     );
   }
@@ -1005,11 +1283,15 @@ async function checkCall(
     at: Date.now(),
     by: "agent",
     mode: "check",
+    scope: rowScope(),
+    chat: journal.chat,
     cwd: call.cwd,
     text: call.text,
     term: check.term,
+    state: "ran",
     exit: first ? 1 : 0,
-    bytes: 0,
+    // No card file backs this row, so there is nothing to link.
+    out: null,
   });
 
   return reply({
@@ -1034,11 +1316,13 @@ async function runCall(options: {
   cwd: string;
   cwdStatePath: string;
   dir: string;
+  /** The session a card link names: the one whose state dir holds `cards/`. */
+  session: string;
   signal?: AbortSignal;
   onUpdate?: (update: BashToolUpdate) => void;
   timeout?: number;
 }): Promise<ToolReply> {
-  const { journal, id, text, cwd, dir, config } = options;
+  const { journal, id, text, cwd, dir, config, session } = options;
 
   if (!text) {
     return reply({
@@ -1058,11 +1342,15 @@ async function runCall(options: {
       at: Date.now(),
       by: "agent",
       mode: "run",
+      scope: rowScope(),
+      chat: journal.chat,
       cwd,
       text,
       term: termOf(text),
+      state: "ran",
       exit: 1,
-      bytes: 0,
+      // No card file backs this row, so there is nothing to link.
+      out: null,
     });
 
     return reply({
@@ -1087,8 +1375,12 @@ async function runCall(options: {
   // AbortSignal.timeout lives on Node's internal clock, invisible to fake
   // timers and uncancelable; a manual setTimeout keeps the abort in our hands
   const timeoutController = new AbortController();
+  let timedOut = false;
   const timeoutHandle = options.timeout
-    ? setTimeout(() => timeoutController.abort(), options.timeout * 1000)
+    ? setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort();
+      }, options.timeout * 1000)
     : undefined;
 
   try {
@@ -1117,25 +1409,60 @@ async function runCall(options: {
       name: String(id),
     });
 
+    // nu refused the line: the answer says what nu refused, with its own
+    // fields, while the card above still holds the raw output.
+    const diagnostic =
+      result.cancelled || result.exitCode === 0
+        ? null
+        : diagnosticOf(result.output);
+
     const body: Array<string> = [];
 
     if (expanded) {
       body.push(`jet  ${command}`);
     }
 
-    if (kept.output) {
-      body.push(kept.output);
+    // A warning that names a replacement teaches in motion: the call ran, and
+    // nu said what to write next time. The problem replaces the warning's own
+    // line, so one fact is not said twice.
+    const notices =
+      diagnostic || result.cancelled || result.exitCode !== 0
+        ? []
+        : diagnosticsOf(result.output)
+            .filter((notice) => notice.wanted !== null)
+            .slice(0, 2);
+
+    const answer = notices.length === 0 ? kept.output : keepValues(kept.output);
+
+    if (answer && !diagnostic) {
+      body.push(answer);
     }
 
-    if (kept.problem) {
+    for (const notice of notices) {
+      body.push(formatProblem(await nuProblem(notice, cwd, config)));
+    }
+
+    // The refusal replaces the wall of text, so the card keeps the rest and one
+    // line says where. Without it the model loses the other lines nu printed.
+    if (diagnostic && kept.output) {
+      body.push(`the whole answer: recall ${id}`);
+    }
+
+    if (kept.problem && !diagnostic) {
       body.push(formatProblem(kept.problem));
       body.push(`the whole answer: recall ${id}`);
     }
 
     if (result.cancelled) {
+      // `0` seconds names a person's cancel; a real clock is the only other case.
       body.push(
-        formatProblem({ kind: "timeout", seconds: options.timeout ?? 0 }),
+        formatProblem({
+          kind: "timeout",
+          seconds: timedOut ? (options.timeout ?? 0) : 0,
+        }),
       );
+    } else if (diagnostic) {
+      body.push(formatProblem(await nuProblem(diagnostic, cwd, config)));
     } else if (result.exitCode !== 0) {
       const unbound = unboundIn(result.output, await scopeOf(cwd, config));
 
@@ -1147,7 +1474,7 @@ async function runCall(options: {
           body.push(near);
         }
       } else {
-        body.push(formatProblem({ kind: "exit", code: result.exitCode }));
+        body.push(formatProblem(exitProblem(result.exitCode, kept.output)));
       }
     }
 
@@ -1156,11 +1483,16 @@ async function runCall(options: {
       at: Date.now(),
       by: "agent",
       mode: "run",
+      scope: rowScope(),
+      chat: journal.chat,
       cwd,
       text: command,
       term: termOf(command),
+      state: "ran",
       exit: result.exitCode,
-      bytes: Buffer.byteLength(result.output),
+      digest: digestOf(result.output),
+      // `saveCard` wrote `<dir>/cards/<id>.txt` above, so this row can link it.
+      out: kept.path ? { session, row: id } : null,
       jet: expanded?.jet.name,
       save: kept.path ?? undefined,
     });
@@ -1231,19 +1563,17 @@ let barSession: ExtensionContext | undefined;
 
 /** The bar's last lines, as the footer says them. */
 function barFooter(): ReplFacts | null {
-  if (!bar.open) {
+  // In chat mode the prompt is pi's again, so the footer says the session's own
+  // numbers and not the bar's directory and keys.
+  if (!bar.open || bar.mode === "chat") {
     return null;
   }
 
   return {
     cwd: bar.cwd,
     blocks: bar.lines.filter((line) => line.kind === "command").length,
-    message: bar.busy
-      ? "running"
-      : bar.mode === "nu"
-        ? "nu holds the prompt"
-        : "esc returns to nu",
-    keys: bar.mode === "nu" ? BAR_KEYS : REPL_HINT,
+    message: bar.busy ? "running" : "nu holds the prompt",
+    keys: BAR_KEYS,
   };
 }
 
@@ -1253,10 +1583,17 @@ function refreshFooter() {
   footerTui?.requestRender();
 }
 
-/** Adds a line the bar shows, and keeps the buffer from growing without end. */
-function barLine(kind: BarLine["kind"], text: string) {
-  for (const line of text.split("\n")) {
-    bar.lines.push({ kind, text: line });
+/**
+ * Adds a line the bar shows, and keeps the buffer from growing without end. A
+ * row is one card, so its text stays whole; an answer keeps one line per line.
+ */
+function barLine(
+  kind: BarLine["kind"],
+  text: string,
+  card: Omit<BarLine, "kind" | "text"> = {},
+) {
+  for (const line of kind === "row" ? [text] : text.split("\n")) {
+    bar.lines.push({ kind, text: line, ...card });
   }
 
   if (bar.lines.length > 400) {
@@ -1317,7 +1654,15 @@ async function runBarLine(line: string) {
     bar.cwd = readSavedCwd(cwdStatePath, ctx.cwd);
 
     if (result.output.trim()) {
-      barLine("output", result.output.trimEnd());
+      // The run is one row: the bar draws its text, its chain, its exit and the
+      // answer's first lines. `runCall` still returns the whole answer, so the
+      // transcript keeps receiving it.
+      barLine("row", line, {
+        scope: rowScope(),
+        state: "ran",
+        digest: digestOf(result.output),
+        exit: result.exitCode,
+      });
     } else if (result.exitCode) {
       barLine("note", `exit ${result.exitCode}`);
     }
@@ -1343,9 +1688,20 @@ async function barVerb(verb: string, ctx: ExtensionContext) {
   }
 
   if (verb === "send" || verb === "attach") {
+    // A row's own text is the call. Its answer is the digest, and a row that
+    // waits has no answer to hand over.
     const answer = bar.lines
-      .filter((line) => line.kind !== "command")
-      .map((line) => line.text)
+      .flatMap((line) => {
+        if (line.kind === "command") {
+          return [];
+        }
+
+        if (line.kind === "row") {
+          return line.digest ? [line.digest] : [];
+        }
+
+        return [line.text];
+      })
       .join("\n")
       .trim();
 
@@ -1467,7 +1823,11 @@ function installFooter(pi: ExtensionAPI, ctx: ExtensionContext) {
         usage,
         cacheHit,
         context: measured
-          ? { percent: measured.percent, contextWindow: measured.contextWindow }
+          ? {
+              percent: measured.percent,
+              contextWindow: measured.contextWindow,
+              tokens: measured.tokens,
+            }
           : null,
       };
     }
@@ -1484,7 +1844,9 @@ function installFooter(pi: ExtensionAPI, ctx: ExtensionContext) {
       thinking: ctx.thinkingLevel ?? null,
       auto: pi.getSettings()?.compaction?.enabled ?? false,
       rex: footerRex,
-      repl: footerRepl,
+      // Read the mode here too, so a frame drawn before the next refresh still
+      // says the session's numbers once chat holds the prompt.
+      repl: bar.mode === "chat" ? panelFacts : footerRepl,
     };
   };
 
@@ -1761,6 +2123,10 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_, ctx) => {
     resetBar();
 
+    pruneOnce(ctx.cwd);
+
+    withdrawBuiltinShells(pi);
+
     ctx.ui.setEditorComponent(
       (tui, theme, keybindings) =>
         new NuEditor(tui, theme, keybindings, {
@@ -1787,20 +2153,12 @@ export default function nuBashExtension(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: "bash",
+    name: NU_TOOL,
     label: "nushell",
     description:
       "Run one Nushell line. The answer names the line first, then its value. A call that cannot mean anything answers with `(problem kind …)`, not a stack of errors.",
     promptSnippet: "Run Nushell in the current working directory",
-    promptGuidelines: [
-      "One line of Nushell. Chain with `;`, not `&&`. Send stderr with `err>`, both streams with `out+err>`.",
-      '`mode: "check"` says what a line means and runs nothing. Read it before a call that writes.',
-      '`mode: "outline"` reads a path as rows. `mode: "describe"` answers one name, or the whole scope when it is empty.',
-      "Prefer structured data: `lines`, `from json`, `to nuon`, `where`, `select` over awk, sed and cut.",
-      'Keep a line you will repeat with `keep: "name"`, then call it by that name. The answer shows what it expanded to.',
-      "Every answer is a card: `recall <id>` gives it back as lines, so `recall 7 | first 20` or `recall 7 | where ...` narrows it before the bytes return.",
-      "A long answer comes back cut. Ask for a slice of its card instead of running the line again.",
-    ],
+    promptGuidelines: [],
     parameters: Type.Object({
       command: Type.String({
         description:
@@ -1829,7 +2187,7 @@ export default function nuBashExtension(pi: ExtensionAPI) {
       timeout: Type.Optional(
         Type.Number({
           description:
-            "Optional timeout in seconds before the command is aborted",
+            "Seconds before the call is aborted. Defaults to 120. A longer run needs this set.",
         }),
       ),
     }),
@@ -1868,9 +2226,10 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         cwd,
         cwdStatePath,
         dir: stateDir,
+        session: sessionId(ctx),
         signal,
         onUpdate,
-        timeout: params.timeout,
+        timeout: params.timeout ?? DEFAULT_TIMEOUT_SECONDS,
       });
     },
   });
@@ -1946,12 +2305,16 @@ export default function nuBashExtension(pi: ExtensionAPI) {
         at: Date.now(),
         by: "person",
         mode: "run",
+        scope: rowScope(),
+        chat: journal.chat,
         cwd: event.cwd,
         text: event.command,
         term: termOf(event.command),
+        state: "ran",
         // A person's own command is theirs to run; this side never sees its exit.
         exit: -1,
-        bytes: 0,
+        // No card file backs this row, so there is nothing to link.
+        out: null,
       });
     } catch {
       // The journal must never stop a person's command.

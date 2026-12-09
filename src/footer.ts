@@ -6,8 +6,8 @@
  * makes a person decode three abbreviations every frame.
  *
  * So this keeps the two rows and the right-aligned model, and changes only the
- * words: a dim label, a bright value, a bar for the context, and no letter that
- * stands for a word. Numbers drop from the left when the pane is narrow — cost,
+ * words: a dim label, a bright value, and no letter that stands for a word.
+ * Numbers drop from the left when the pane is narrow — cost,
  * then cache, then tokens. The context never drops: it is the number that ends
  * a turn.
  *
@@ -74,7 +74,12 @@ export interface FooterFacts {
   usage?: UsageTotals | null;
   /** Share of the last prompt that came from cache, as a percent. */
   cacheHit?: number | null;
-  context?: { percent: number | null; contextWindow: number } | null;
+  context?: {
+    percent: number | null;
+    contextWindow: number;
+    /** Tokens the last call carried. Derived from the percent when absent. */
+    tokens?: number | null;
+  } | null;
   model?: string | null;
   thinking?: string | null;
   routed?: string | null;
@@ -168,20 +173,6 @@ export function windowSize(value: number) {
   return tokens(value).replace(/\.0(?=[kM])/, "");
 }
 
-/** Five cells, filled to the percent. A bar answers "how close" without a divide. */
-export function contextBar(percent: number | null, paint: Paint) {
-  const cells = 5;
-  const filled =
-    percent === null
-      ? 0
-      : Math.min(cells, Math.max(0, Math.round((percent / 100) * cells)));
-
-  return (
-    paint("borderMuted", "█".repeat(filled)) +
-    paint("dim", "░".repeat(cells - filled))
-  );
-}
-
 /** Red near the wall, yellow past half, ink before that. */
 function contextColor(percent: number | null): FooterColor {
   if (percent === null) {
@@ -241,8 +232,7 @@ function usageChips(facts: FooterFacts, paint: Paint): Chip[] {
   }
 
   if (facts.cacheHit !== undefined && facts.cacheHit !== null) {
-    // One decimal, where the context prints none: that is what tells the two
-    // percentages apart once their labels are gone.
+    // One decimal, so a hit near the wall reads as a share and not as 100%.
     const value = paint(
       cacheColor(facts.cacheHit),
       `${facts.cacheHit.toFixed(1)}%`,
@@ -263,14 +253,21 @@ function usageChips(facts: FooterFacts, paint: Paint): Chip[] {
 
   const percent = facts.context?.percent ?? null;
   const size = facts.context?.contextWindow ?? 0;
-  const share = `${percent === null ? "?" : percent.toFixed(0)}%`;
+  const carried = facts.context?.tokens ?? null;
+  // One ruler for every token count: the context reads on the same k/M scale as
+  // what the turn carried, so a reader adds the two numbers and gets this one.
+  const used =
+    carried ??
+    (percent !== null && size > 0 ? Math.round((percent / 100) * size) : null);
   const window = size > 0 ? `/${windowSize(size)}` : "";
-  const bar = contextBar(percent, paint);
-  const value = paint(contextColor(percent), `${share}${window}`);
+  const value = paint(
+    contextColor(percent),
+    `${used === null ? "?" : tokens(used)}${window}`,
+  );
 
   chips.push({
-    full: `${paint("dim", "ctx")} ${value} ${bar}`,
-    tight: `${value} ${bar}`,
+    full: `${paint("dim", "ctx")} ${value}`,
+    tight: value,
     weight: 4,
   });
 
@@ -286,7 +283,7 @@ function usageChips(facts: FooterFacts, paint: Paint): Chip[] {
 /**
  * Fits the chips in three passes: as written, then without the words, then
  * without the numbers that matter least. The words go first because a rail of
- * bare values still reads — a green `99.7%`, a `$0.170`, a bar — where a rail
+ * bare values still reads — a green `99.7%`, a `$0.170` — where a rail
  * with no cost does not answer what the turn spent.
  */
 function rail(chips: Chip[], room: number, paint: Paint): string {
@@ -308,13 +305,18 @@ function rail(chips: Chip[], room: number, paint: Paint): string {
   const kept = new Set<Chip>();
   let used = 0;
 
+  // Sorted by weight, so the first chip that does not fit ends the pass: a
+  // lower chip never outlives a higher one, and a narrow rail keeps its first
+  // choice rather than a cheap one.
   for (const chip of [...chips].sort((a, b) => b.weight - a.weight)) {
     const need = visibleWidth(chip.tight) + (kept.size > 0 ? 3 : 0);
 
-    if (used + need <= room) {
-      kept.add(chip);
-      used += need;
+    if (used + need > room) {
+      break;
     }
+
+    kept.add(chip);
+    used += need;
   }
 
   const line = join(

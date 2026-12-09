@@ -11,6 +11,18 @@ def __budget [] {
     try { $env.PI_NU_REPL_BUDGET | into int } catch { 13 }
 }
 
+# The bytes a lone hex literal stands for, or null. `first` slices an external's
+# byte stream into bytes, and `to nuon` writes those bytes as `0x[…]`.
+def __hex_bytes [text: string] {
+    let body = ($text | str trim | str replace --regex '^0x\[' '' | str replace --regex '\]$' '')
+
+    if $body =~ '^[0-9A-Fa-f]{2}( ?[0-9A-Fa-f]{2})*$' {
+        $body | str replace --all ' ' '' | decode hex
+    } else {
+        null
+    }
+}
+
 # Renders one value: scalars as text, string lists as lines, tables as a table
 # that fits the panel, and a taller list as one NUON value per line.
 def __repl_show [] {
@@ -19,7 +31,20 @@ def __repl_show [] {
 
     if $t == "nothing" {
         null
-    } else if ($t | str starts-with "string") or ($t | str starts-with "int") or ($t | str starts-with "float") or ($t | str starts-with "bool") {
+    } else if ($t | str starts-with "binary") or $t == "byte stream" {
+        # The panel draws text, so bytes read as text: a screenshot or a lock file still shows its head and says
+        # how much of it was not text.
+        let b = (try { $x | into binary } catch { $x })
+        $"($b | decode utf-8)(char nl)[($b | bytes length) bytes were not text]"
+    } else if ($t | str starts-with "string") {
+        let bytes = (__hex_bytes $x)
+
+        if $bytes == null {
+            $x
+        } else {
+            $"($bytes | decode utf-8)(char nl)[($bytes | bytes length) bytes of hex, read as text]"
+        }
+    } else if ($t | str starts-with "int") or ($t | str starts-with "float") or ($t | str starts-with "bool") {
         $x
     } else if ($t | str starts-with "list<string") {
         $x | str join (char nl)

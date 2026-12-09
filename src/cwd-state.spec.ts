@@ -25,7 +25,7 @@ class FakeChildProcess extends EventEmitter {
 }
 
 describe("nushell agent calls", () => {
-  let bashTool: RegisteredTool | undefined;
+  let nuTool: RegisteredTool | undefined;
   let sessionDir: string;
 
   beforeEach(async () => {
@@ -42,7 +42,7 @@ describe("nushell agent calls", () => {
       on: vi.fn(),
     } as unknown as ExtensionAPI;
     nuBashExtension(api);
-    bashTool = registeredTools.get("bash");
+    nuTool = registeredTools.get("nu");
     sessionDir = await mkdtemp(join(tmpdir(), "nu-cwd-spec-"));
   });
 
@@ -52,11 +52,11 @@ describe("nushell agent calls", () => {
   });
 
   function registeredTool() {
-    if (!bashTool) {
+    if (!nuTool) {
       throw new Error("bash tool was not registered");
     }
 
-    return bashTool;
+    return nuTool;
   }
 
   function lastSpawnCall() {

@@ -1,0 +1,223 @@
+/**
+ * nu's refusal, split into the two halves the problem value asks for: the thing
+ * nu said, and the thing nu wanted. Every string is a slice of the text nu
+ * printed; nothing here words a message of its own.
+ *
+ * nu has two shapes for the same diagnostic, and a call can print either one.
+ * With `error_style = "short"`, which `nu/agent.nu` sets, a diagnostic is one
+ * line: `Error: Input type not supported.: only X input data is supported,
+ * input type: Y`. With the default style it is a block of caret labels. The
+ * one-line shape carries no span; the block carries nothing the line lacks.
+ */
+export interface NuDiagnostic {
+  /** The thing that was wrong: nu's own label for it, or the headline. */
+  thing: string;
+  /** What nu required, in nu's own words, or null when nu named nothing. */
+  wanted: string | null;
+  /** The span nu printed, as "line:col", or null when it printed none. */
+  at: string | null;
+}
+
+const HEADER = /^(Error|Warning): nu::\S+/;
+
+/**
+ * The one-line shape. nu ends the say row with a full stop when the row is a
+ * sentence, and with nothing when the row already carries its object:
+ * `Error: Cannot find column 'zzz': column 'zzz' is missing ...`. So the
+ * headline is whatever stands before the first colon that starts the labels.
+ */
+const SHORT = /^(?:Error|Warning): (.+?)\s*:\s*(.*)$/;
+const SAY = /^\s*[x×!]\s+(\S.*?)\s*$/;
+const SPAN = /\[([^\]\n]*):(\d+):(\d+)\]/;
+/** A caret label: the words nu points at the span with, on its own line. */
+const LABEL = /`--\s+(.+?)\s*$/;
+const SUPPORTED = /only (.+?) input data is supported/i;
+const USAGE = /\(?Usage:\s*([^)]*)\)?/;
+const USE_INSTEAD = /\(?Use `([^`]+)`/;
+const SUGGEST = /Did you mean `([^`]+)`/;
+
+/** Every block nu printed, error or warning, as the same record. */
+export function diagnosticsOf(output: string): Array<NuDiagnostic> {
+  return blocksOf(output).flatMap((block) => {
+    const record = recordOf(block.text, block.rest);
+
+    return record ? [record] : [];
+  });
+}
+
+/**
+ * The refusal a failed call printed, or null when nu printed no error. A
+ * warning alone is not a refusal: the call ran.
+ */
+export function diagnosticOf(output: string): NuDiagnostic | null {
+  for (const block of blocksOf(output)) {
+    if (block.error) {
+      return recordOf(block.text, block.rest);
+    }
+  }
+
+  return null;
+}
+
+interface Block {
+  /** The block's own text: one line for the short shape. */
+  text: string;
+  /** The lines after the header, for the block shape. */
+  rest: string[];
+  error: boolean;
+}
+
+/** Splits the output at every header, in either shape. */
+function blocksOf(output: string): Array<Block> {
+  const lines = output.split(/\r?\n/);
+  const starts = lines
+    .map((line, index) => (/^(Error|Warning): /.test(line) ? index : -1))
+    .filter((index) => index !== -1);
+
+  return starts.map((start, position) => {
+    const end = starts[position + 1] ?? lines.length;
+    const block = lines.slice(start, end);
+    const head = block[0] ?? "";
+
+    if (!HEADER.test(head)) {
+      // The short shape holds everything on its own line.
+      return { text: head, rest: [], error: head.startsWith("Error: ") };
+    }
+
+    return {
+      text: block.join("\n"),
+      rest: block.slice(1),
+      error: head.startsWith("Error: "),
+    };
+  });
+}
+
+function recordOf(text: string, rest: string[]): NuDiagnostic | null {
+  const short = SHORT.exec(text);
+
+  if (short?.[1] !== undefined) {
+    const say = short[1].trim();
+    const labels = (short[2] ?? "").split(", ");
+    const words = labels.join(", ");
+    // Card 3 of the restructure session is a not-found line with no full stop
+    // whose tail only offers a replacement. Keep that shape out: a program's
+    // own stderr reads the same, and the raw output answers for it.
+    const offers = SUGGEST.test(words) || USE_INSTEAD.test(words);
+
+    return !/[.!]$/.test(say) && offers
+      ? null
+      : shortRecord(say, labels, null, "");
+  }
+
+  const say = rest.find((line) => SAY.test(line));
+  const headline =
+    say === undefined ? undefined : (SAY.exec(say)?.[1] ?? undefined);
+
+  if (headline === undefined) {
+    return null;
+  }
+
+  const labels = labelsOf(rest);
+  const span = spanOf(rest);
+  const help = rest
+    .filter((line) => /^\s*help:/.test(line))
+    .map((line) => line.replace(/^\s*help:\s*/, ""))
+    .join(" ");
+
+  return shortRecord(
+    headline.trim(),
+    labels,
+    span ? `${span.line}:${span.col}` : null,
+    help,
+  );
+}
+
+/**
+ * One diagnostic, from its headline and the words after it. The labels name
+ * both halves: the offending thing and what nu required.
+ */
+function shortRecord(
+  say: string,
+  labels: string[],
+  at: string | null,
+  help: string,
+): NuDiagnostic {
+  // The one-line shape splits its labels on the comma nu writes between them,
+  // so `only list<any>, table, and range input data is supported` arrives as
+  // three parts. The wanted words span all three: join them back first.
+  const tail = labels.join(", ");
+  const words = `${tail} ${help}`;
+  const wanted =
+    first([tail], SUPPORTED) ??
+    USE_INSTEAD.exec(words)?.[1]?.trim() ??
+    SUGGEST.exec(words)?.[1]?.trim() ??
+    usageOf(tail) ??
+    helpUsage(help);
+
+  const type = first(labels, /^input type:\s*(.+)$/i);
+
+  return {
+    thing: type === undefined ? say : `input type: ${type}`,
+    wanted: wanted ?? null,
+    at,
+  };
+}
+
+/** The first label that holds the pattern, as its first group. */
+function first(labels: string[], pattern: RegExp): string | undefined {
+  for (const label of labels) {
+    const found = pattern.exec(label)?.[1]?.trim();
+
+    if (found !== undefined && found !== "") {
+      return found;
+    }
+  }
+
+  return undefined;
+}
+
+/** `help: Usage: str lpad {flags}` names one command: keep only that word. */
+function helpUsage(help: string): string | null {
+  const usage = /Usage:\s*(.*)$/.exec(help)?.[1];
+
+  return usage === undefined ? null : (commandOf(usage) ?? null);
+}
+
+/** `Usage: str lpad {flags}` names one command, and a placeholder ends it. */
+function usageOf(labels: string): string | null {
+  const usage = USAGE.exec(labels)?.[1]?.trim();
+
+  return usage === undefined ? null : (commandOf(usage) ?? null);
+}
+
+/** The command words of a usage line, up to the first `{flag}` or `<arg>`. */
+function commandOf(usage: string): string | null {
+  const words = usage
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word !== "" && !/^[{<]/.test(word));
+
+  return words.length === 0 ? null : `Usage: ${words.join(" ")}`;
+}
+
+/** The caret labels nu pointed at the span with, in block order. */
+function labelsOf(lines: string[]): Array<string> {
+  return lines.flatMap((line) => {
+    const label = LABEL.exec(line);
+
+    return label?.[1] === undefined ? [] : [label[1].trim()];
+  });
+}
+
+/** The span nu pointed at: the last two numbers of the label, as line:col. */
+function spanOf(lines: string[]) {
+  for (const line of lines) {
+    const span = SPAN.exec(line);
+
+    if (span) {
+      return { line: Number(span[2]), col: Number(span[3]) };
+    }
+  }
+
+  return null;
+}
