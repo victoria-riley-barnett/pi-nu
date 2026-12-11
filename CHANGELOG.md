@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.0.3] - 2026-12-11
+
+The readme is the repository's readme. No npm description. The licence names
+the upstream copyright line beside this one's.
+
 ## [2.0.2] - 2026-12-11
 
 Documentation only. The same facts, in fewer words.
