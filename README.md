@@ -1,5 +1,35 @@
 # pi-nu
 
+## INSTALL
+
+Install the package into pi:
+
+```bash
+pi install npm:pi-nu
+```
+
+Install this checkout instead:
+
+```bash
+pi install /Users/v/projects/tech/pi-nu
+```
+
+Load one run, and keep the settings as they are:
+
+```bash
+pi -e /Users/v/projects/tech/pi-nu/src/index.ts
+```
+
+Then `/reload` a running session. A `!` line runs the same nu operations as
+the model's `nu` call.
+
+The package needs Nushell 0.117 or newer on `PATH`. Check it with
+`nu --version`.
+
+The package withdraws pi's `bash` and `powershell` tools. The session declares
+one shell, so `nu` answers every shell call. Remove the package to get them
+back.
+
 ## NAME
 
 pi-nu - Pi's shell tool, backed by Nushell
@@ -171,7 +201,7 @@ REPL. `enter` runs the line where it stands, and the answer appears above it.
 | `:panel` | Opens the panel. `ctrl+alt+o` does the same.                            |
 
 `esc` gives the prompt back to pi and keeps the output on screen. `ctrl+alt+n`
-makes it a REPL again.
+makes it a REPL again. `ctrl+h` shows the recent history.
 
 In the panel, `enter` runs a line. `:send` sends, `:q` closes, `ctrl+s` sends,
 `ctrl+l` clears the transcript, and `esc` closes.
@@ -186,6 +216,22 @@ In the panel, `enter` runs a line. `:send` sends, `:q` closes, `ctrl+s` sends,
 | `PI_NU_BLOCKS`      | `nu/agent.nu`, `nu/repl.nu` | The file `block` appends to.                |
 | `PI_NU_REPL_BUDGET` | `nu/repl.nu`                | The panel's row budget. Default 13.         |
 | `PI_NU_NAME`        | `src/scope.ts`              | The name `describe` asks the scope about.   |
+
+## SETTINGS
+
+The settings page holds four bounds. A row's value is a positive number.
+
+| name                  | default     | meaning                                            |
+| --------------------- | ----------- | -------------------------------------------------- |
+| `maxOutputLines`      | pi's limit  | The lines an answer may hold before the card does. |
+| `maxOutputBytes`      | pi's limit  | The bytes an answer may hold before the card does. |
+| `keepSubagentReports` | `50`        | The newest child reports kept in the agent state.  |
+| `keepRateLines`       | `2000`      | The newest lines kept in the rate ledger.          |
+
+A session start prunes three stores in pi's `state` folder: a `.agent` file
+whose process is gone, a child report past the bound, and a rate line past the
+bound. A child runs no prune. The folder's own extension keeps the settings if
+it is installed.
 
 ## FILES
 
