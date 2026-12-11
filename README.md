@@ -1,6 +1,6 @@
 # pi-nu
 
-A Nushell shell tool for pi. One line in, one value out.
+Pi's shell tool, backed by Nushell.
 
 ## INSTALL
 
