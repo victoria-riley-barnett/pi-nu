@@ -1,7 +1,6 @@
 {
   "name": "@victoria-rb/pi-nu",
   "version": "2.0.2",
-  "description": "Pi's shell tool, backed by Nushell",
   "type": "module",
   "license": "MIT",
   "keywords": [
