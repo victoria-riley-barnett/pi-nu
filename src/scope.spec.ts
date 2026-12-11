@@ -127,6 +127,20 @@ describe("one name, answered by shape", () => {
     expect(text).toContain('(ask "git --help")');
   });
 
+  it("answers a custom command as a command, though `which` names its file", () => {
+    const text = formatDescription("recall", {
+      command: [{ name: "recall", signatures: [] }],
+      alias: [],
+      variable: [],
+      external: [
+        { command: "recall", path: "/repo/nu/agent.nu", type: "custom" },
+      ],
+    });
+
+    expect(text).toContain("(command recall)");
+    expect(text).not.toContain("(external");
+  });
+
   it("answers a word with the names that mention it", () => {
     const text = formatSearch("sort", {
       command: [SORT_BY],

@@ -265,9 +265,12 @@ export function describedAnything(described: Description | null) {
   );
 }
 
-/** A program's own path, or "" when `which` named no file. */
+/**
+ * The program's own path, or "" when `which` names no program. Nu answers a
+ * custom command with the file that defines it, and that file is no program.
+ */
 function pathOf(external: ExternalEntry) {
-  return String(external.path ?? "");
+  return external.type === "external" ? String(external.path ?? "") : "";
 }
 
 /** A switch, as it is written: `[-r|--reverse]`, `[--name]`, or `[-n]`. */
@@ -360,9 +363,11 @@ export function formatDescription(name: string, described: Description) {
 
   for (const command of described.command) {
     const call = command.name ?? name;
-    lines.push(
-      `(command ${[call, command.category].map((value) => String(value ?? "")).join(" ")})`,
-    );
+    const head = [call, command.category]
+      .map((value) => String(value ?? ""))
+      .filter((value) => value !== "")
+      .join(" ");
+    lines.push(`(command ${head})`);
 
     if (command.description) {
       lines.push(`  (say ${JSON.stringify(String(command.description))})`);

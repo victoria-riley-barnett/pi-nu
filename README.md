@@ -221,12 +221,12 @@ In the panel, `enter` runs a line. `:send` sends, `:q` closes, `ctrl+s` sends,
 
 The settings page holds four bounds. A row's value is a positive number.
 
-| name                  | default     | meaning                                            |
-| --------------------- | ----------- | -------------------------------------------------- |
-| `maxOutputLines`      | pi's limit  | The lines an answer may hold before the card does. |
-| `maxOutputBytes`      | pi's limit  | The bytes an answer may hold before the card does. |
-| `keepSubagentReports` | `50`        | The newest child reports kept in the agent state.  |
-| `keepRateLines`       | `2000`      | The newest lines kept in the rate ledger.          |
+| name                  | default    | meaning                                            |
+| --------------------- | ---------- | -------------------------------------------------- |
+| `maxOutputLines`      | pi's limit | The lines an answer may hold before the card does. |
+| `maxOutputBytes`      | pi's limit | The bytes an answer may hold before the card does. |
+| `keepSubagentReports` | `50`       | The newest child reports kept in the agent state.  |
+| `keepRateLines`       | `2000`     | The newest lines kept in the rate ledger.          |
 
 A session start prunes three stores in pi's `state` folder: a `.agent` file
 whose process is gone, a child report past the bound, and a rate line past the
