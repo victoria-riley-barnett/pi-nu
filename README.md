@@ -26,4 +26,4 @@ Adds `nu` and leaves bash in place. To keep only the Nu tool:
 { "defaultTools": ["read", "edit", "write", "nu"] }
 ```
 ## Credits
-Credit to Shelton louis @[louiss0](https://github.com/louiss0) for [Pi bash tooljack-nu](https://pi.dev/packages/@code-fixer-23/pi-bash-tooljack-nu), my addition is mostly realizing we don't even need to lie about Bash for passable LLM scripts.
+Credit to Shelton louis [@louiss0](https://github.com/louiss0) for [Pi bash tooljack-nu](https://pi.dev/packages/@code-fixer-23/pi-bash-tooljack-nu), my addition is mostly realizing we don't even need to lie about Bash for passable LLM scripts.
