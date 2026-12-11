@@ -9,9 +9,6 @@ const NUSHELL = "nu";
 export const AGENT_CONFIG = fileURLToPath(
   new URL("../nu/agent.nu", import.meta.url),
 );
-export const REPL_CONFIG = fileURLToPath(
-  new URL("../nu/repl.nu", import.meta.url),
-);
 
 /** A path as a string literal a nu config can `source`. */
 function literal(path: string) {
@@ -81,16 +78,15 @@ const built = new Map<string, string>();
  * Written on first use and kept: the read stays sync, so a timeout is armed
  * before the call's first await.
  */
-export function configFor(kind: "agent" | "repl", dir: string) {
+export function configFor(dir: string) {
   const user = userConfig();
-  const path = join(dir, "configs", `${kind}-${digest(user ?? "none")}.nu`);
+  const path = join(dir, "configs", `agent-${digest(user ?? "none")}.nu`);
   const known = built.get(path);
 
   if (known) {
     return known;
   }
 
-  const ours = kind === "agent" ? AGENT_CONFIG : REPL_CONFIG;
   const text = [
     ...(user
       ? [
@@ -101,7 +97,7 @@ export function configFor(kind: "agent" | "repl", dir: string) {
         ]
       : []),
     "# pi-nu's rules last, so they have the last word.",
-    `source ${literal(ours)}`,
+    `source ${literal(AGENT_CONFIG)}`,
     "",
   ].join("\n");
 

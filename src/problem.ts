@@ -1,7 +1,7 @@
 /**
- * A refusal as a value, in vau's `(problem kind ...)` shape. A call that could
- * not mean anything answers with one of these, and nothing throws. `kind` names
- * the source of the refusal: the interpreter, a program, or this tool.
+ * A refusal as a value. A call that could not mean anything answers with one of
+ * these, and nothing throws. `kind` names the source of the refusal: the
+ * interpreter, a program, or this tool.
  */
 export type Problem =
   | { kind: "bashism"; hint: string; line: string }

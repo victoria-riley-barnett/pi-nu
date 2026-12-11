@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { bound } from "./check";
+import { bound, writesOf } from "./check";
 import { cachedScope, type ScopeEntry } from "./scope";
 
 const entries: Array<ScopeEntry> = [
@@ -40,6 +40,28 @@ describe("a head the scope has", () => {
   it("matches a whole name, never a prefix", () => {
     expect(bound("lsd", entries)).toBe(false);
     expect(bound("opener", entries)).toBe(false);
+  });
+});
+
+describe("the targets a check names", () => {
+  it("reads a redirect to a file", () => {
+    expect(writesOf("ls > out.txt")).toEqual(["out.txt"]);
+  });
+
+  it("reads every redirect nu names by its own word", () => {
+    expect(writesOf("pnpm test o> run.log")).toEqual(["run.log"]);
+    expect(writesOf("pnpm test out+err> both.log")).toEqual(["both.log"]);
+    expect(writesOf("ls >> all.log")).toEqual(["all.log"]);
+  });
+
+  it("does not read a comparison as a write", () => {
+    expect(writesOf("ls | where size > 1kb")).toEqual([]);
+    expect(writesOf("ls | where name > $env.NAME")).toEqual([]);
+  });
+
+  it("reads the verbs that write and the line of a save", () => {
+    expect(writesOf("mkdir out")).toEqual(["mkdir out"]);
+    expect(writesOf("$x | save --force out.txt")).toContain("out.txt");
   });
 });
 

@@ -273,7 +273,7 @@ describe("nushell tool calls", () => {
     expect(answerOf(called)).toContain("jet  ls | length");
     expect(called.isError).toBe(false);
   }, 30_000);
-  it("keeps one row per call, with the line and the term", async () => {
+  it("keeps one row per call, with the line", async () => {
     await run("ls | length");
     await run("pwd");
 
@@ -288,7 +288,6 @@ describe("nushell tool calls", () => {
       by: "agent",
       mode: "run",
       text: "ls | length",
-      term: [["ls", "length"]],
     });
     expect(rows[1]).toMatchObject({ id: 2, text: "pwd" });
   }, 30_000);

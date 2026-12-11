@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 export type ToolMode = "run" | "check" | "outline" | "describe" | "keep";
 export type Author = "person" | "agent";
 
-/** A row that ran reports an exit; a row that waits names the unbound head. */
+/** A row that ran reports an exit; a row that did not run names what it waits for. */
 export type RowState = "ran" | "waits";
 
 /** Where an answer lives: a session, and the row in it. */
@@ -13,33 +13,25 @@ export interface Link {
   row: number;
 }
 
-/**
- * One call, kept twice: the exact bytes a person or an agent wrote, and the
- * term those bytes mean. A later pass compares terms across rows to propose
- * which parts of a call are settled and which stay open.
- */
+/** One call: the bytes a person or an agent wrote, and what it answered. */
 export interface JournalRow {
   id: number;
   at: number;
   by: Author;
   mode: ToolMode;
-  /** The chain of frames, outermost first. */
-  scope: Array<string>;
   /** Which chat a row belongs to: the rows that share this string. */
   chat: string;
-  /** The resolved path of the innermost frame. Kept one release. */
+  /** The directory the call ran in. */
   cwd: string;
   text: string;
-  term: Array<Array<string>>;
   state: RowState;
   exit?: number;
+  /** What a row that did not run waits for: a name, or a line nu can read. */
   waits?: string;
   /** The answer's first lines, capped, so a dead link still reads. */
   digest?: string;
   out: Link | null;
-  case?: string;
   jet?: string;
-  save?: string;
 }
 
 /**
@@ -51,10 +43,8 @@ export interface Jet {
   name: string;
   at: number;
   by: Author;
-  scope: Array<string>;
   cwd: string;
   text: string;
-  term: Array<Array<string>>;
 }
 
 const JOURNAL_FILE = "nu-journal.nuon";
@@ -114,49 +104,36 @@ export function jetNameProblem(name: string) {
   return `A jet name is one word of letters, digits and dashes. \`${name}\` is not.`;
 }
 
-/** A row or a jet as an older release wrote it: a folder and a byte count. */
-type LegacyRow = Partial<JournalRow> & { bytes?: number; state?: string };
-type LegacyJet = Partial<Jet>;
-
 /**
- * An old row keeps reading: a folder and a size become a chain of one frame and
- * a digest, so `open nu-journal.nuon` still answers after the shape moves.
+ * An old row keeps reading: a missing field takes its default, and a row the
+ * old release marked `waits` keeps that state.
  */
-function normaliseRow(row: LegacyRow): JournalRow {
+function normaliseRow(row: Partial<JournalRow>): JournalRow {
   const state: RowState = row.state === "waits" ? "waits" : "ran";
-  const digest =
-    row.digest ??
-    (typeof row.bytes === "number" ? `${row.bytes} bytes` : undefined);
 
   return {
     id: row.id ?? 0,
     at: row.at ?? 0,
     by: row.by ?? "agent",
     mode: row.mode ?? "run",
-    scope: row.scope?.length ? row.scope : ["home"],
     chat: row.chat ?? "",
     cwd: row.cwd ?? "",
     text: row.text ?? "",
-    term: row.term ?? [],
     state,
     ...(state === "ran" ? { exit: row.exit ?? 0 } : { waits: row.waits ?? "" }),
-    ...(digest === undefined ? {} : { digest }),
+    ...(row.digest === undefined ? {} : { digest: row.digest }),
     out: row.out ?? null,
-    ...(row.case === undefined ? {} : { case: row.case }),
     ...(row.jet === undefined ? {} : { jet: row.jet }),
-    ...(row.save === undefined ? {} : { save: row.save }),
   };
 }
 
-function normaliseJet(jet: LegacyJet): Jet {
+function normaliseJet(jet: Partial<Jet>): Jet {
   return {
     name: jet.name ?? "",
     at: jet.at ?? 0,
     by: jet.by ?? "agent",
-    scope: jet.scope?.length ? jet.scope : ["home"],
     cwd: jet.cwd ?? "",
     text: jet.text ?? "",
-    term: jet.term ?? [],
   };
 }
 
@@ -208,11 +185,11 @@ export class Journal {
   }
 
   rows() {
-    return readRows(this.path).map((row) => normaliseRow(row as LegacyRow));
+    return readRows(this.path).map((row) => normaliseRow(row as JournalRow));
   }
 
   jets() {
-    return readRows(this.jetsPath).map((jet) => normaliseJet(jet as LegacyJet));
+    return readRows(this.jetsPath).map((jet) => normaliseJet(jet as Jet));
   }
 
   nextId() {

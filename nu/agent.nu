@@ -1,4 +1,4 @@
-# Config for agent calls: pi runs `nu --config <this file> -c '<command>'`.
+# Config for one agent call: pi runs `nu --config <this file> -c '<command>'`.
 # One value renders once, as text or NUON: no colour, no box tables.
 $env.config.use_ansi_coloring = false
 $env.config.error_style = "short"
@@ -6,9 +6,24 @@ $env.config.table.mode = "none"
 $env.config.footer_mode = "never"
 $env.config.show_banner = false
 
-# The bytes, the rich row and the saved directory: the rules both shells share.
-const common = (path self | path dirname | path join "common.nu")
-source $common
+# The bytes a lone hex literal stands for, or null. `first` slices an external's
+# byte stream into bytes, and `to nuon` writes those bytes as `0x[…]`.
+def __hex_bytes [text: string] {
+    let body = ($text | str trim | str replace --regex '^0x\[' '' | str replace --regex '\]$' '')
+
+    if $body =~ '^[0-9A-Fa-f]{2}( ?[0-9A-Fa-f]{2})*$' {
+        $body | str replace --all ' ' '' | decode hex
+    } else {
+        null
+    }
+}
+
+# `nu -c` starts a new shell, so record where `cd` left us for the next call.
+def __save_cwd [] {
+    if ($env.PI_NU_CWD_STATE? | default null) != null {
+        try { $env.PWD | path expand | save --force $env.PI_NU_CWD_STATE } catch { null }
+    }
+}
 
 # Renders one value as text or NUON. The display hook uses it for the last value
 # of a single-statement call, and the tool calls it once per statement.

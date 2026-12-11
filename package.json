@@ -38,23 +38,19 @@
     "lint": "biome check .",
     "format": "biome check --write ."
   },
-  "dependencies": {
-    "@code-fixer-23/pi-form-components": "^3.2.1",
-    "@juanibiapina/pi-extension-settings": "^0.10.0",
-    "valibot": "^1.4.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@biomejs/biome": "^2.4.16",
     "@earendil-works/pi-coding-agent": "^1.9.1",
-    "@earendil-works/pi-tui": "^1.9.1",
     "@sinclair/typebox": "^0.34.41",
     "@types/node": "^24.10.1",
     "typescript": "~6.0.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.11",
+    "@earendil-works/pi-tui": "^1.9.1"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*",
-    "@sinclair/typebox": "*"
+    "@sinclair/typebox": "*",
+    "@earendil-works/pi-tui": "*"
   }
 }

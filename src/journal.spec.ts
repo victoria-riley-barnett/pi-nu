@@ -22,10 +22,8 @@ const RAN: JournalRow = {
   by: "person",
   mode: "run",
   chat: "c3",
-  scope: ["home", "pi-nu", "docs"],
   cwd: "/Users/v/projects/tech/pi-nu/docs",
   text: "ls | where size > 1kb",
-  term: [["ls"], ["where", "size > 1kb"]],
   state: "ran",
   exit: 0,
   out: { session: "225efb", row: 7 },
@@ -39,10 +37,8 @@ const WAITS: JournalRow = {
   by: "person",
   mode: "run",
   chat: "c3",
-  scope: ["home", "pi-nu", "docs"],
   cwd: "/Users/v/projects/tech/pi-nu/docs",
   text: "why is this bag so big?",
-  term: [["why", "is", "this", "bag", "so", "big?"]],
   state: "waits",
   waits: "why",
   out: null,
@@ -54,11 +50,9 @@ function rowOf(cwd: string, text: string, over: Partial<JournalRow> = {}) {
     at: 1,
     by: "agent" as const,
     mode: "run" as const,
-    scope: ["home"],
     chat: "",
     cwd,
     text,
-    term: [[text]],
     state: "ran" as const,
     exit: 0,
     out: null,
@@ -118,10 +112,8 @@ describe("the journal", () => {
       name: "big-files",
       at: 1,
       by: "agent",
-      scope: ["home"],
       cwd: "/tmp",
       text: "ls | where size > 1mb",
-      term: [["ls", "where size > 1mb"]],
     };
 
     kept.keep(first);
@@ -138,10 +130,8 @@ describe("the journal", () => {
       name: "big-files",
       at: 1,
       by: "agent",
-      scope: ["home"],
       cwd: "/tmp",
       text: "ls | where size > 1mb",
-      term: [["ls", "where size > 1mb"]],
     });
 
     const jets = kept.jets();
@@ -159,7 +149,7 @@ describe("the journal", () => {
     expect(jetNameProblem("big-files")).toBeNull();
   });
 
-  it("reads an old row as one frame, a size digest and no link", async () => {
+  it("reads an old row with the fields this release kept", async () => {
     const { journal: kept } = await journal();
 
     await writeFile(
@@ -171,8 +161,9 @@ describe("the journal", () => {
         mode: "run",
         cwd: "/tmp",
         text: "ls",
-        term: [["ls"]],
         exit: 0,
+        scope: ["home", "docs"],
+        term: [["ls"]],
         bytes: 12,
       })}\n`,
       "utf-8",
@@ -181,15 +172,14 @@ describe("the journal", () => {
     const [row] = kept.rows();
 
     expect(row).toMatchObject({
-      scope: ["home"],
       chat: "",
       state: "ran",
       out: null,
-      digest: "12 bytes",
       cwd: "/tmp",
       exit: 0,
     });
-    expect(row).not.toHaveProperty("bytes");
+    expect(row).not.toHaveProperty("scope");
+    expect(row).not.toHaveProperty("term");
   });
 
   it("reads an old jet as one frame", async () => {
@@ -203,14 +193,12 @@ describe("the journal", () => {
         by: "agent",
         cwd: "/tmp",
         text: "ls | where size > 1mb",
-        term: [["ls"]],
       })}\n`,
       "utf-8",
     );
 
     expect(kept.jet("big-files")).toMatchObject({
       name: "big-files",
-      scope: ["home"],
     });
   });
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { AGENT_CONFIG, configFor, REPL_CONFIG, userConfig } from "./config";
+import { AGENT_CONFIG, configFor, userConfig } from "./config";
 
 describe("userConfig", () => {
   const saved = process.env.PI_NU_USER_CONFIG;
@@ -68,7 +68,7 @@ describe("configFor", () => {
     await writeFile(user, "alias hi = '1 + 1'\n");
     process.env.PI_NU_USER_CONFIG = user;
 
-    const path = configFor("agent", dir);
+    const path = configFor(dir);
     const text = await readFile(path, "utf-8");
 
     expect(path).toMatch(/configs[/\\]agent-.+\.nu$/);
@@ -84,18 +84,17 @@ describe("configFor", () => {
     dir = await mkdtemp(join(tmpdir(), "nu-config-"));
     process.env.PI_NU_USER_CONFIG = "";
 
-    const path = configFor("repl", dir);
+    const path = configFor(dir);
     const text = await readFile(path, "utf-8");
 
     expect(text).not.toContain("The person's own config");
-    expect(text).toContain(`source ${JSON.stringify(REPL_CONFIG)}`);
+    expect(text).toContain(`source ${JSON.stringify(AGENT_CONFIG)}`);
   });
 
   it("writes one file per config and hands the same path back", async () => {
     dir = await mkdtemp(join(tmpdir(), "nu-config-"));
     process.env.PI_NU_USER_CONFIG = "";
 
-    expect(configFor("agent", dir)).toBe(configFor("agent", dir));
-    expect(configFor("repl", dir)).not.toBe(configFor("agent", dir));
+    expect(configFor(dir)).toBe(configFor(dir));
   });
 });

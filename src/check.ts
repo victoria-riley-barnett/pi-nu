@@ -19,7 +19,10 @@ export interface Check {
   paths: Array<string>;
 }
 
-const REDIRECT = /(?:^|\s)(?:o>|err>|out\+err>|>>|>)\s*(\S+)/g;
+const REDIRECT = /(?:^|\s)(o>|err>|out\+err>|>>)\s*(\S+)/g;
+/** A bare `>` is a redirect or a comparison. Only a path-like target settles it. */
+const BARE_REDIRECT = /(?:^|\s)>\s*(\S+)/g;
+const PATHLIKE = /[/.~]/;
 const SAVE = /\bsave\s+(?:--\w+\s+)*([^\s|;]+)/g;
 const WRITES = /\b(rm|mv|cp|mkdir|touch|truncate)\s+([^\s|;]+)/g;
 const PATHISH =
@@ -108,12 +111,21 @@ function diagnosticsOf(stdout: string, text: string) {
 }
 
 /** The places a line names as targets: read off the text, never guessed. */
-function writesOf(text: string) {
+export function writesOf(text: string) {
   const named: Array<string> = [];
 
   for (const match of text.matchAll(REDIRECT)) {
-    if (match[1] && !match[1].startsWith("&")) {
-      named.push(match[1]);
+    if (match[2] && !match[2].startsWith("&")) {
+      named.push(match[2]);
+    }
+  }
+
+  // `where size > 1kb` is a comparison; `ls > out.txt` names a file.
+  for (const match of text.matchAll(BARE_REDIRECT)) {
+    const target = match[1];
+
+    if (target && !target.startsWith("$") && PATHLIKE.test(target)) {
+      named.push(target);
     }
   }
 

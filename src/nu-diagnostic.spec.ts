@@ -139,7 +139,7 @@ const USAGE_FLAGS = `Error: nu::parser::extra_positional
 const BROKEN_PIPE = `Error: nu::shell::io::broken_pipe
 
   x I/O error
-    ,-[/Users/v/vau-project/pe/surfaces.nu:25:18]
+    ,-[/tmp/pi-nu/x.nu:25:18]
  24 |     } else {
  25 |         $lines | str join "\\n"
     :                  ^^^^|^^^

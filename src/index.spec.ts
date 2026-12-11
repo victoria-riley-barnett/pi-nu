@@ -5,15 +5,38 @@ import { join } from "node:path";
 import { afterEach, vi } from "vitest";
 
 import {
-  bashismHints,
+  callLine,
   DEFAULT_TIMEOUT_SECONDS,
   exitProblem,
   getStateDir,
   repairOf,
+  tagOf,
   truncateBashToolOutput,
   withdrawBuiltinShells,
 } from "./index";
 import { formatProblem } from "./problem";
+
+describe("the row pi draws", () => {
+  it("names the tool once, then the line", () => {
+    expect(callLine({ command: "ls | length" })).toBe("nu  ls | length");
+  });
+
+  it("names the mode when it is not a run", () => {
+    expect(callLine({ command: "ls", mode: "check" })).toBe("nu  check  ls");
+  });
+
+  it("keeps a program of several lines on one row", () => {
+    expect(callLine({ command: "cd /tmp\nls" })).toBe("nu  cd /tmp ; ls");
+  });
+
+  it("names the answer by its id alone, so the line above is not repeated", () => {
+    expect(tagOf("nu:12  run  ls | length")).toBe("nu:12");
+  });
+
+  it("keeps a first line that carries no id", () => {
+    expect(tagOf("the whole answer")).toBe("the whole answer");
+  });
+});
 
 describe("DEFAULT_TIMEOUT_SECONDS", () => {
   it("bounds a line that names no timeout", () => {
@@ -127,24 +150,6 @@ describe("truncateBashToolOutput", () => {
     await expect(
       readFile(join(stateDir, "cards", "8.txt"), "utf-8"),
     ).resolves.toBe("2");
-  });
-});
-
-describe("bashismHints", () => {
-  it("names the Nushell form of a bash redirection", () => {
-    expect(bashismHints("ls ~/.config 2>/dev/null")).toEqual([
-      expect.stringContaining("err>"),
-    ]);
-  });
-
-  it("names the Nushell form of a bash and-list", () => {
-    expect(bashismHints("pnpm test && pnpm lint")).toEqual([
-      expect.stringContaining("`;`"),
-    ]);
-  });
-
-  it("stays quiet for a Nushell command", () => {
-    expect(bashismHints("ls | where size > 1kb")).toEqual([]);
   });
 });
 

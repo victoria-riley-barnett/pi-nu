@@ -50,7 +50,7 @@ directory. Each answer names the call first, then prints the value. A call that
 cannot mean anything answers with a `(problem <kind> ...)` value, not an
 error stack.
 
-`recall` and `block` are commands in the generated config. They are not modes.
+`recall` is a command in the generated config. It is not a mode.
 
 ## MODES
 
@@ -188,63 +188,29 @@ site.
 
 `unbound` adds one line, `scope: a, b, c`, with the nearest names.
 
-## REPL
-
-`ctrl+alt+n`, or a message that ends in `/repl`, makes the prompt a Nushell
-REPL. `enter` runs the line where it stands, and the answer appears above it.
-
-| verb     | effect                                                                  |
-| -------- | ----------------------------------------------------------------------- |
-| `:send`  | Puts what the REPL printed under the draft. The next line is a message. |
-| `:clear` | Drops the REPL's lines.                                                 |
-| `:q`     | Gives the prompt back to pi and closes the bar.                         |
-| `:panel` | Opens the panel. `ctrl+alt+o` does the same.                            |
-
-`esc` gives the prompt back to pi and keeps the output on screen. `ctrl+alt+n`
-makes it a REPL again. `ctrl+h` shows the recent history.
-
-In the panel, `enter` runs a line. `:send` sends, `:q` closes, `ctrl+s` sends,
-`ctrl+l` clears the transcript, and `esc` closes.
-
 ## ENVIRONMENT
 
-| name                | reader                      | meaning                                     |
-| ------------------- | --------------------------- | ------------------------------------------- |
-| `PI_NU_USER_CONFIG` | `src/config.ts`             | The person's nu config. Empty turns it off. |
-| `PI_NU_CWD_STATE`   | `nu/agent.nu`, `nu/repl.nu` | The file the shell saves `PWD` to.          |
-| `PI_NU_CARDS`       | `nu/agent.nu`               | The folder `recall` reads.                  |
-| `PI_NU_BLOCKS`      | `nu/agent.nu`, `nu/repl.nu` | The file `block` appends to.                |
-| `PI_NU_REPL_BUDGET` | `nu/repl.nu`                | The panel's row budget. Default 13.         |
-| `PI_NU_NAME`        | `src/scope.ts`              | The name `describe` asks the scope about.   |
+| name                | reader          | meaning                                     |
+| ------------------- | --------------- | ------------------------------------------- |
+| `PI_NU_USER_CONFIG` | `src/config.ts` | The person's nu config. Empty turns it off. |
+| `PI_NU_CWD_STATE`   | `nu/agent.nu`   | The file the shell saves `PWD` to.          |
+| `PI_NU_CARDS`       | `nu/agent.nu`   | The folder `recall` reads.                  |
+| `PI_NU_NAME`        | `src/scope.ts`  | The name `describe` asks the scope about.   |
 
-## SETTINGS
-
-The settings page holds four bounds. A row's value is a positive number.
-
-| name                  | default    | meaning                                            |
-| --------------------- | ---------- | -------------------------------------------------- |
-| `maxOutputLines`      | pi's limit | The lines an answer may hold before the card does. |
-| `maxOutputBytes`      | pi's limit | The bytes an answer may hold before the card does. |
-| `keepSubagentReports` | `50`       | The newest child reports kept in the agent state.  |
-| `keepRateLines`       | `2000`     | The newest lines kept in the rate ledger.          |
-
-A session start prunes three stores in pi's `state` folder: a `.agent` file
-whose process is gone, a child report past the bound, and a rate line past the
-bound. A child runs no prune. The folder's own extension keeps the settings if
-it is installed.
+The answer bounds are pi's own: 2000 lines and 50kb. A longer answer goes to its
+card.
 
 ## FILES
 
 The files sit in the session's state dir. `pi --no-session` uses the temp dir.
 
-| path                         | holds                                                                                         |
-| ---------------------------- | --------------------------------------------------------------------------------------------- |
-| `nu-journal.nuon`            | One row per call: the text, the term, the cwd, the scope, the exit, the answer's first lines. |
-| `nu-jets.nuon`               | One row per kept line. The last row for a name wins.                                          |
-| `cards/<id>.txt`             | The whole answer of call `<id>`.                                                              |
-| `nu-cwd`                     | The directory the last `cd` left.                                                             |
-| `nu-blocks.nuon`             | One row per block. The last row for an id wins.                                               |
-| `configs/<kind>-<digest>.nu` | A generated config: the user's config first, then pi-nu's rules.                              |
+| path                        | holds                                                                    |
+| --------------------------- | ------------------------------------------------------------------------ |
+| `nu-journal.nuon`           | One row per call: the line, the cwd, the exit, the answer's first lines. |
+| `nu-jets.nuon`              | One row per kept line. The last row for a name wins.                     |
+| `cards/<id>.txt`            | The whole answer of call `<id>`.                                         |
+| `nu-cwd`                    | The directory the last `cd` left.                                        |
+| `configs/agent-<digest>.nu` | A generated config: the user's config first, then pi-nu's rules.         |
 
 The nuon files hold one JSON record per line. Read one in nu:
 
@@ -261,4 +227,4 @@ answers `(problem timeout (seconds 0))`.
 
 ## SEE ALSO
 
-`nu(1)`, `recall`, `block`
+`nu(1)`, `recall`
