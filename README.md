@@ -2,32 +2,14 @@
 
 ## INSTALL
 
-Install the package into pi:
-
 ```bash
 pi install npm:@victoria-rb/pi-nu
 ```
 
-Install this checkout instead:
+From a checkout: `pi install .`, or `pi -e ./src/index.ts` for one run.
 
-```bash
-pi install /Users/v/projects/tech/pi-nu
-```
-
-Load one run, and keep the settings as they are:
-
-```bash
-pi -e /Users/v/projects/tech/pi-nu/src/index.ts
-```
-
-Then `/reload` a running session. The package adds the `nu` tool and takes
-nothing away: `bash` stays unless you turn it off.
-
-The package needs Nushell 0.117 or newer on `PATH`. Check it with
-`nu --version`.
-
-To make nu the only shell, name it in your tool setting. Then the model sees
-one shell, and a `!` line runs nu too:
+Needs Nushell 0.117 or newer on `PATH`. The package adds `nu` and removes
+nothing; `bash` stays unless you turn it off. To keep only nu:
 
 ```json
 { "defaultTools": ["read", "edit", "write", "nu"] }
