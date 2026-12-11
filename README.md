@@ -1,8 +1,18 @@
 # pi-nu
 
-Pi's shell tool, backed by Nushell.
+```text
+nu:11  run  pnpm test && pnpm lint
+(problem bashism
+  (hint "Nushell joins commands with `;`, not `&&`.")
+  (line "pnpm test ; pnpm lint"))
+```
+<img width="1558" height="395" alt="image" src="https://github.com/user-attachments/assets/c1b423d1-161b-4c36-b3d3-839ac4ff9bb1" />
 
-## INSTALL
+Agent generated Bash is extremely annoying to read and reason about, however, LLMs do reasonably well at adjusting their actions when they learn by osmosis in a session. 
+
+Pi-nu supports this process, correcting 'bashism' moments as thinly as possible so your agent writes human-readable Nu.
+
+## Install
 
 ```bash
 pi install npm:@victoria-rb/pi-nu
@@ -10,13 +20,11 @@ pi install npm:@victoria-rb/pi-nu
 
 Needs Nushell 0.117 or newer on `PATH`.
 
-Adds `nu`, removes nothing. To keep only nu:
+Adds `nu` and leaves bash in place. To keep only the Nu tool:
 
 ```json
 { "defaultTools": ["read", "edit", "write", "nu"] }
 ```
-
-From a checkout: `pi install .`
 
 ## USE
 
@@ -29,33 +37,3 @@ nu:7  run  ls | where size > 1mb
 #   name      size       modified
  0  big.tar   2.1 MB     2026-11-29
 ```
-
-| mode       | answer                                        |
-| ---------- | --------------------------------------------- |
-| `run`      | the value. Default.                           |
-| `check`    | statements, parse errors, named writes, paths |
-| `outline`  | one row per entry or definition               |
-| `describe` | a name and its signature, or the whole scope  |
-
-`keep` stores a line under a name instead of running it.
-
-A line that cannot mean anything answers a value, not a stack:
-
-```text
-nu:11  run  pnpm test && pnpm lint
-(problem bashism
-  (hint "Nushell joins commands with `;`, not `&&`.")
-  (line "pnpm test ; pnpm lint"))
-```
-
-A long answer keeps its head and its tail. The whole of it goes to a card, and
-`recall <id>` reads it back.
-
-## OPTIONS
-
-| name      | meaning                                                |
-| --------- | ------------------------------------------------------ |
-| `command` | The line. A path for `outline`, a name for `describe`. |
-| `mode`    | `run`, `check`, `outline`, `describe`.                 |
-| `keep`    | Store the line as a jet under this name.               |
-| `timeout` | Seconds before the call aborts. Default 120.           |
