@@ -12,7 +12,6 @@ import {
   repairOf,
   tagOf,
   truncateBashToolOutput,
-  withdrawBuiltinShells,
 } from "./index";
 import { formatProblem } from "./problem";
 
@@ -41,20 +40,6 @@ describe("the row pi draws", () => {
 describe("DEFAULT_TIMEOUT_SECONDS", () => {
   it("bounds a line that names no timeout", () => {
     expect(DEFAULT_TIMEOUT_SECONDS).toBe(120);
-  });
-});
-
-describe("withdrawBuiltinShells", () => {
-  it("keeps only nu, so the model reads the shell it can use", () => {
-    const setActiveTools = vi.fn();
-    const pi = {
-      getActiveTools: () => ["read", "bash", "edit", "powershell", "nu"],
-      setActiveTools,
-    };
-
-    withdrawBuiltinShells(pi as never);
-
-    expect(setActiveTools).toHaveBeenCalledWith(["read", "edit", "nu"]);
   });
 });
 

@@ -51,7 +51,10 @@ def __show [] {
         }
     } else if ($t | str starts-with "list<string") {
         $x | str join (char nl)
-    } else if ($t | str starts-with "list<") or ($t | str starts-with "table<") {
+    } else if ($t | str starts-with "table<") {
+        # A table reads as a table: one row a line, columns aligned, no borders.
+        $x | table | lines | each {|line| $line | str trim --right } | str join (char nl)
+    } else if ($t | str starts-with "list<") {
         let rows = (try { $x | collect } catch { $x })
 
         if ($rows | length) > 20 {

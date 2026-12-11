@@ -12,14 +12,15 @@ The `nu` tool: one Nushell line, answered as a value.
 - A `(problem <kind> ...)` value for a line that cannot mean anything. The
   value carries the repair when nu names one.
 - A saved working directory, so a `cd` reaches the next call.
+- A table answer reads as a table: one row a line, columns aligned.
 - One repair per bash habit, with the line to copy.
 - A tool row drawn the way pi draws its own shell: the call as the title, the
   answer under it, and the id alone for `recall`.
 
 ### Changed
 
-- The package withdraws pi's `bash` and `powershell` tools. A session declares
-  one shell, so a `!` line and a `nu` call share one space.
+- The package adds one tool and removes none. Name `nu` in your tool setting to
+  make it the only shell; then a `!` line runs nu too.
 - A `!` line reads the same cards and the same saved directory as a call.
 
 ### Packaging

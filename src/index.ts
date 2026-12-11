@@ -118,19 +118,6 @@ function textOf(result: AgentToolResult<unknown>) {
 }
 
 /**
- * pi's builtin shells keep their names. A session that runs nu declares one
- * shell, so the model reads the language it can use: a person's `!` already
- * runs the same nu operations, so both sides share one space.
- */
-export function withdrawBuiltinShells(pi: ExtensionAPI) {
-  const active = pi
-    .getActiveTools()
-    .filter((name) => name !== "bash" && name !== "powershell");
-
-  pi.setActiveTools([...new Set([...active, NU_TOOL])]);
-}
-
-/**
  * Bash habits nu reads as something else. Each names the fix and returns the
  * line to copy: a model repeats an example and argues with prose.
  */
@@ -1196,8 +1183,6 @@ function personOperations(dir: string, config: string): BashOperations {
 
 export default function nuBashExtension(pi: ExtensionAPI) {
   pi.on("session_start", (_, ctx) => {
-    withdrawBuiltinShells(pi);
-
     // Warm the scope, so the first refusal already names its neighbours.
     void Promise.resolve()
       .then(() => scopeOf(ctx.cwd, configFor(getStateDir(ctx))))

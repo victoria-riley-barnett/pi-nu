@@ -20,15 +20,18 @@ Load one run, and keep the settings as they are:
 pi -e /Users/v/projects/tech/pi-nu/src/index.ts
 ```
 
-Then `/reload` a running session. A `!` line runs the same nu operations as
-the model's `nu` call.
+Then `/reload` a running session. The package adds the `nu` tool and takes
+nothing away: `bash` stays unless you turn it off.
 
 The package needs Nushell 0.117 or newer on `PATH`. Check it with
 `nu --version`.
 
-The package withdraws pi's `bash` and `powershell` tools. The session declares
-one shell, so `nu` answers every shell call. Remove the package to get them
-back.
+To make nu the only shell, name it in your tool setting. Then the model sees
+one shell, and a `!` line runs nu too:
+
+```json
+{ "defaultTools": ["read", "edit", "write", "nu"] }
+```
 
 ## NAME
 
@@ -113,9 +116,12 @@ nu:23  describe  closure
 
 ```text
 nu:7  run  ls | where size > 1mb
-name      size   modified
-big.tar   2.1mb  2026-11-29
+#   name      size       modified
+ 0  big.tar   2.1 MB     2026-11-29
 ```
+
+A table reads as a table: one row a line, columns aligned, no borders. A list
+of values reads as text or NUON, so a script keeps its own shape.
 
 The first line holds the journal id, the mode and `command`, cut at 60
 characters. The journal keeps the whole line.
