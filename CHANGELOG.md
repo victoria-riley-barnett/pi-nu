@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.0.1] - 2026-12-11
+
+Documentation only. The install lines name the npm package and a checkout, not
+one machine's path.
+
 ## [2.0.0] - 2026-12-11
 
 The `nu` tool: one Nushell line, answered as a value.
