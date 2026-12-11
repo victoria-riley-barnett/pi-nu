@@ -9,15 +9,11 @@ pi install npm:@victoria-rb/pi-nu
 From a checkout: `pi install .`, or `pi -e ./src/index.ts` for one run.
 
 Needs Nushell 0.117 or newer on `PATH`. The package adds `nu` and removes
-nothing; `bash` stays unless you turn it off. To keep only nu:
+nothing. To keep only nu, set your tools:
 
 ```json
 { "defaultTools": ["read", "edit", "write", "nu"] }
 ```
-
-## NAME
-
-pi-nu - Pi's shell tool, backed by Nushell
 
 ## SYNOPSIS
 
@@ -28,15 +24,6 @@ nu:<id>  <mode>  <line>
 <value>
 ```
 
-## DESCRIPTION
-
-`nu` is one tool in pi. It runs one Nushell line in the saved working
-directory. Each answer names the call first, then prints the value. A call that
-cannot mean anything answers with a `(problem <kind> ...)` value, not an
-error stack.
-
-`recall` is a command in the generated config. It is not a mode.
-
 ## MODES
 
 | word       | `command` is     | answer                                        |
@@ -46,53 +33,19 @@ error stack.
 | `outline`  | a path           | one row per entry or definition               |
 | `describe` | a name, or empty | the entry, or the whole scope                 |
 
-`keep` stores the line and runs nothing. It takes precedence over `mode`. The
-next call by that name prints `jet  <line>` before the value.
+`keep` stores the line and runs nothing. It wins over `mode`. The next call by
+that name prints `jet  <line>` before the value.
 
-## DISCOVERY
-
-`describe <name>` answers a name from every shape the scope holds, in the
-scope's own words. A command answers its signature, one example, and the page to
-read next:
-
-```text
-nu:21  describe  sort-by
-(name "sort-by")
-(command sort-by filters)
-  (say "Sort by the given cell path or closure.")
-  (sig list<any> -> list<any> | sort-by ...comparator [-r|--reverse] [-i|--ignore-case])
-  (case "ls | sort-by modified")
-  (see "help sort-by")
-```
-
-`describe` runs nothing. A program answers where it sits, and the line that asks
-the program itself. The caller runs that line with the same budget, timeout and
-card as any other line.
-
-```text
-nu:22  describe  git
-(name "git")
-(external git (at "/usr/bin/git") (ask "git --help"))
-```
-
-A word the scope does not hold as a name answers the names whose own description
-mentions it, so a reader who does not know the name still finds the thing.
-
-```text
-nu:23  describe  closure
-(describe "closure")
-(here do command "Run a closure, providing it with the pipeline input.")
-(here each command "Run a closure on each row of the input list.")
-```
+`recall` is a command in the generated config, not a mode.
 
 ## OPTIONS
 
-| name      | type                                  | meaning                                                                                       |
-| --------- | ------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `command` | string                                | The line to run. A path for `outline`, a name for `describe`. An empty value answers `usage`. |
-| `mode`    | `run`, `check`, `outline`, `describe` | What to do with `command`. Default `run`.                                                     |
-| `keep`    | string                                | Store `command` as a jet under this name.                                                     |
-| `timeout` | seconds                               | Abort the line after this many seconds. Default 120.                                          |
+| name      | type                                  | meaning                                                |
+| --------- | ------------------------------------- | ------------------------------------------------------ |
+| `command` | string                                | The line. A path for `outline`, a name for `describe`. |
+| `mode`    | `run`, `check`, `outline`, `describe` | What to do with `command`. Default `run`.              |
+| `keep`    | string                                | Store `command` as a jet under this name.              |
+| `timeout` | seconds                               | Abort the line after this many seconds. Default 120.   |
 
 ## ANSWERS
 
@@ -102,14 +55,10 @@ nu:7  run  ls | where size > 1mb
  0  big.tar   2.1 MB     2026-11-29
 ```
 
-A table reads as a table: one row a line, columns aligned, no borders. A list
-of values reads as text or NUON, so a script keeps its own shape.
+A table prints one row a line, aligned, with no borders. A list of values keeps
+its own shape: text, or NUON.
 
-The first line holds the journal id, the mode and `command`, cut at 60
-characters. The journal keeps the whole line.
-
-The answer keeps its head and its tail, with a seam where the rest went. The
-whole of it lands in a card:
+A long answer keeps its head and its tail, with a seam:
 
 ```text
 nu:13  run  pnpm test
@@ -122,12 +71,13 @@ nu:13  run  pnpm test
 the whole answer: recall 13
 ```
 
-`recall <id>` reads the card as lines, so `recall 13 | first 3` narrows it
-before the bytes come back. `recall 13 --raw` returns the whole text. A missing
-card answers `(problem missing (path "cards/99.txt"))`. A card over 2 MB keeps
-both ends.
+`recall <id>` reads a card as lines, so `recall 13 | first 3` stays small.
+`recall 13 --raw` returns the whole text. A missing card answers
+`(problem missing (path "cards/99.txt"))`.
 
 ## PROBLEMS
+
+A line that cannot mean anything answers a value, not an error stack:
 
 ```text
 nu:11  run  pnpm test && pnpm lint
@@ -136,16 +86,19 @@ nu:11  run  pnpm test && pnpm lint
   (line "pnpm test ; pnpm lint"))
 ```
 
-| kind        | fields                   | when                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bashism`   | `hint`, `line`           | The line holds a bash habit. `run` answers the repair and runs nothing.                                                                                                                                                                                                                                                                                                                                                 |
-| `nu`        | `thing`, `wanted`, `at`  | nu refused the line. `thing` is what nu said, `wanted` is the line to write next, `at` is the site. `check` answers `thing` alone. `kind` names the source: `nu` is the interpreter, `exit` is a program that ran and failed, `bashism` is a bash habit refused before the run. The raw output stays in the card. When nu named a usage, `wanted` holds that command's signature, so the refusal carries the next line. |
-| `unbound`   | `name`, `near`           | A name is not in the scope. `run` and `describe` answer it.                                                                                                                                                                                                                                                                                                                                                             |
-| `missing`   | `path`                   | `outline` cannot read the path.                                                                                                                                                                                                                                                                                                                                                                                         |
-| `usage`     | `say`                    | A call needs an argument it got empty.                                                                                                                                                                                                                                                                                                                                                                                  |
-| `timeout`   | `seconds`                | `timeout` fired, or a person cancelled the call.                                                                                                                                                                                                                                                                                                                                                                        |
-| `truncated` | `path`, `lines`, `bytes` | The answer is longer than the output budget.                                                                                                                                                                                                                                                                                                                                                                            |
-| `exit`      | `code`                   | The line ran and exited non-zero.                                                                                                                                                                                                                                                                                                                                                                                       |
+| kind        | fields                   | when                                               |
+| ----------- | ------------------------ | -------------------------------------------------- |
+| `bashism`   | `hint`, `line`           | A bash habit. `run` answers the repair, runs none. |
+| `nu`        | `thing`, `wanted`, `at`  | nu refused the line. `check` answers `thing`.      |
+| `unbound`   | `name`, `near`           | The scope holds no such name.                      |
+| `missing`   | `path`                   | `outline` cannot read the path.                    |
+| `usage`     | `say`                    | A call needs an argument and got none.             |
+| `timeout`   | `seconds`                | `timeout` fired, or a person cancelled.            |
+| `truncated` | `path`, `lines`, `bytes` | The answer is longer than the budget.              |
+| `exit`      | `code`                   | The line ran and exited non-zero.                  |
+
+`wanted` holds the next line to write. When nu named a usage, it holds that
+command's signature:
 
 ```text
 nu:12  run  [[a]; [1]] | str upcase
@@ -154,12 +107,11 @@ nu:12  run  [[a]; [1]] | str upcase
   (wanted "string"))
 ```
 
-A call that succeeds can carry a notice: when nu names a replacement, as it does
-for a deprecated command, the answer adds the same `nu` problem under the value.
-The warning's own line is dropped, so one fact is said once.
+A call that succeeds can still carry a notice, as a deprecated command does.
+The answer adds the same `nu` problem under the value.
 
-nu 0.117 does not hold some names an older line uses. A line that writes one
-answers a `nu` problem with the replacement, so the next line costs one edit.
+nu 0.117 dropped some names. A line that writes one answers a `nu` problem with
+the replacement:
 
 | removed                     | replacement     |
 | --------------------------- | --------------- |
@@ -167,12 +119,38 @@ answers a `nu` problem with the replacement, so the next line costs one edit.
 | `foreach`                   | `for`           |
 | `sort <column>`             | `sort-by`       |
 
-The old names are not aliases. Write the replacement.
+## DISCOVERY
 
-nu prints two shapes for a diagnostic, and both read the same way. With
-`error_style` short, which `nu/agent.nu` sets, it is one line that carries no
-span. With the default style it is a block of caret labels, and `at` names the
-site.
+`describe <name>` answers a name in the scope's own words: signature, one
+example, and the page to read next.
+
+```text
+nu:21  describe  sort-by
+(name "sort-by")
+(command sort-by filters)
+  (say "Sort by the given cell path or closure.")
+  (sig list<any> -> list<any> | sort-by ...comparator [-r|--reverse] [-i|--ignore-case])
+  (case "ls | sort-by modified")
+  (see "help sort-by")
+```
+
+`describe` runs nothing. A program answers where it sits, and the line that
+asks it:
+
+```text
+nu:22  describe  git
+(name "git")
+(external git (at "/usr/bin/git") (ask "git --help"))
+```
+
+A word the scope does not hold answers the names that mention it:
+
+```text
+nu:23  describe  closure
+(describe "closure")
+(here do command "Run a closure, providing it with the pipeline input.")
+(here each command "Run a closure on each row of the input list.")
+```
 
 `unbound` adds one line, `scope: a, b, c`, with the nearest names.
 
@@ -185,12 +163,9 @@ site.
 | `PI_NU_CARDS`       | `nu/agent.nu`   | The folder `recall` reads.                  |
 | `PI_NU_NAME`        | `src/scope.ts`  | The name `describe` asks the scope about.   |
 
-The answer bounds are pi's own: 2000 lines and 50kb. A longer answer goes to its
-card.
-
 ## FILES
 
-The files sit in the session's state dir. `pi --no-session` uses the temp dir.
+The session's state dir holds these. `pi --no-session` uses the temp dir.
 
 | path                        | holds                                                                    |
 | --------------------------- | ------------------------------------------------------------------------ |
@@ -198,9 +173,9 @@ The files sit in the session's state dir. `pi --no-session` uses the temp dir.
 | `nu-jets.nuon`              | One row per kept line. The last row for a name wins.                     |
 | `cards/<id>.txt`            | The whole answer of call `<id>`.                                         |
 | `nu-cwd`                    | The directory the last `cd` left.                                        |
-| `configs/agent-<digest>.nu` | A generated config: the user's config first, then pi-nu's rules.         |
+| `configs/agent-<digest>.nu` | The person's config, then pi-nu's rules.                                 |
 
-The nuon files hold one JSON record per line. Read one in nu:
+Read the journal in nu:
 
 ```nu
 open --raw nu-journal.nuon | lines | each { from nuon } | last 5
@@ -208,10 +183,9 @@ open --raw nu-journal.nuon | lines | each { from nuon } | last 5
 
 ## EXIT STATUS
 
-The `nu` process exit code 0 answers with a value. Any other code answers with
-`(problem exit (code N))`, and pi marks the call an error. A timeout answers
-`(problem timeout (seconds N))` with the limit that fired; a person's cancel
-answers `(problem timeout (seconds 0))`.
+Exit 0 answers a value. Any other code answers `(problem exit (code N))`, and pi
+marks the call an error. A timeout answers `(problem timeout (seconds N))`. A
+cancel answers `(problem timeout (seconds 0))`.
 
 ## SEE ALSO
 
