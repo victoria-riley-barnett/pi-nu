@@ -1,6 +1,7 @@
 {
   "name": "@victoria-rb/pi-nu",
   "version": "2.0.3",
+  "description": "Agent generated Bash is annoying to read and reason about, however, LLMs do reasonably well at adjusting their actions when they learn by osmosis in a session.",
   "type": "module",
   "license": "MIT",
   "keywords": [
