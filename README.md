@@ -5,7 +5,7 @@
 Install the package into pi:
 
 ```bash
-pi install npm:pi-nu
+pi install npm:@victoria-rb/pi-nu
 ```
 
 Install this checkout instead:
