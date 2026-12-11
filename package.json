@@ -4,7 +4,6 @@
   "description": "Pi's shell tool, backed by Nushell",
   "type": "module",
   "license": "MIT",
-  "forkedFrom": "@code-fixer-23/pi-bash-tooljack-nu@1.2.7",
   "keywords": [
     "pi-package",
     "pi",
