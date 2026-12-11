@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.0.2] - 2026-12-11
+
+Documentation only. The same facts, in fewer words.
+
 ## [2.0.1] - 2026-12-11
 
 Documentation only. The install lines name the npm package and a checkout, not
